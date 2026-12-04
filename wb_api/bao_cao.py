@@ -43,6 +43,7 @@ THONG_TIN = ("info_ma_la",)                     # bài đo chỉ ghi nhận, kh�
 TOI_THIEU = 12                                  # số lượt đo hợp lệ tối thiểu để chấm 1 gói
 # Wealbee sửa API đêm 11/11/2026: phần vận hành (sẵn sàng, độ trễ, lỗi) chấm trên số đo sau mốc này khi đã đủ TOI_THIEU lượt
 MOC_CAP_NHAT = os.environ.get("MOC_CAP_NHAT_API") or "2026-11-11T17:00:00+00:00"          # 00:00 12/11 giờ Việt Nam
+NGU_CU = 120                                    # giây im giữa 2 request liền nhau trong 1 lượt quét = máy đo đã ngủ (xem _ngu_may)
 DNS = ("getaddrinfo", "11001", "name or service not known", "temporary failure in name resolution",
        "nodename nor servname", "no address associated")
 LY_DO = {"extractor_note": "bộ chép số để lại ghi chú", "missing_data": "thiếu số liệu",
@@ -129,10 +130,34 @@ def _mat_mang(l: dict) -> bool:
     return bool(m) and any(s in m for s in DNS)
 
 
+def _ngu_may(luot: list[dict]) -> set[int]:
+    """Vị trí các request trong 1 lượt quét bị hỏng vì máy đo ngủ (Mac): không đo được API, không tính điểm.
+
+    - Có cờ `ngu_may` (client.py ghi từ 05/12/2026): máy ngủ đúng lúc đang gọi, dù request thành công hay lỗi.
+    - Lỗi mạng (không có mã HTTP) kèm cờ `sau_ngu`: máy vừa thức, mạng chưa lên.
+    - Bản ghi cũ chưa có cờ: lỗi mạng nằm sát một quãng im > NGU_CU giây với request liền trước hoặc liền sau.
+      Bình thường 2 request cách nhau 2–4 giây, chậm nhất ~45 giây khi hết thời gian chờ; quãng 3–9 phút chỉ có khi máy ngủ.
+    Lỗi có mã HTTP (VD 5xx) luôn được tính: máy chủ đã trả lời.
+    """
+    tg = [_tg(l.get("luc")) for l in luot]
+    out = set()
+    for i, l in enumerate(luot):
+        if l.get("ngu_may"):
+            out.add(i)
+        elif l.get("loi_mang") and not l.get("status"):
+            if l.get("sau_ngu"):
+                out.add(i)
+                continue
+            for j in (i - 1, i + 1):
+                if 0 <= j < len(luot) and tg[i] and tg[j] and abs((tg[i] - tg[j]).total_seconds()) > NGU_CU:
+                    out.add(i)
+    return out
+
+
 def lam_sach(rs: list[dict]) -> tuple[list[dict], dict[tuple, dict], dict]:
     """Bỏ lỗi do máy đo. Trả về (bản ghi gói đã làm sạch, bản ghi chung đã làm sạch theo lượt, thống kê phần bị loại)."""
     chung_goc = {(r["luc"], r["nguon"]): r for r in rs if r.get("goi") == "chung"}
-    loai = {"luot_mat_mang": set(), "request": Counter(), "luot_goi": Counter()}
+    loai = {"luot_mat_mang": set(), "request": Counter(), "luot_goi": Counter(), "request_ngu": Counter()}
     chung = {}
     for k, c in chung_goc.items():
         dc = [x for t in ("health", "vietstock", "tin") for x in c.get(t, [])]
@@ -158,17 +183,20 @@ def lam_sach(rs: list[dict]) -> tuple[list[dict], dict[tuple, dict], dict]:
             continue
         hong = chung.get(k, {}).get("_hong", False)
         loi_md = lambda l: bool(l.get("loi_mang")) and (hong or _mat_mang(l))   # noqa: E731
-        me = next((l for l in r["luot"] if l["ep"] == "me"), None)
-        if me is not None and me.get("status") != 200 and loi_md(me):         # không xác nhận được gói: bỏ cả lượt
+        ngu = _ngu_may(r["luot"])
+        me_i = next((i for i, l in enumerate(r["luot"]) if l["ep"] == "me"), None)
+        me = r["luot"][me_i] if me_i is not None else None
+        if me is not None and me.get("status") != 200 and (loi_md(me) or me_i in ngu):   # không xác nhận được gói: bỏ cả lượt
             loai["luot_mat_mang"].add(k)
             loai["luot_goi"][r["goi"]] += 1
             loai["request"][r["goi"]] += len(r["luot"])
             continue
-        luot = [l for l in r["luot"] if not loi_md(l)]
+        luot = [l for i, l in enumerate(r["luot"]) if not (loi_md(l) or i in ngu)]
         loai["request"][r["goi"]] += len(r["luot"]) - len(luot)
+        loai["request_ngu"][r["goi"]] += sum(1 for i, l in enumerate(r["luot"]) if i in ngu and not loi_md(l))
         out.append({**r, "luot": luot})
     return out, chung, {"luot_mat_mang": len(loai["luot_mat_mang"]), "request": dict(loai["request"]),
-                        "luot_goi": dict(loai["luot_goi"])}
+                        "luot_goi": dict(loai["luot_goi"]), "request_ngu": dict(loai["request_ngu"])}
 
 
 # ---------------------------------------------------------------- tổng hợp 1 gói
@@ -481,6 +509,12 @@ def nhan_dinh(g: dict, web: dict, bm: dict, loai: dict, bc: dict) -> dict:
     if loai.get("luot_mat_mang"):
         gioi_han.append(f"{so_vn(loai['luot_mat_mang'])} lượt quét bị loại vì máy đo mất mạng (lỗi DNS; cùng lúc Vietstock và API tin của app "
                         "cũng lỗi). Đây là sự cố phía máy đo, không tính vào điểm của Wealbee.")
+    n_ngu = sum((loai.get("request_ngu") or {}).values())
+    if n_ngu:
+        gioi_han.append(f"{so_vn(n_ngu)} request bị loại vì máy đo Mac ngủ giữa lượt quét: đồng hồ của macOS dừng khi máy ngủ nên "
+                        "thư viện HTTP dùng lại kết nối máy chủ đã đóng (\"Server disconnected\"). Mỗi request này nằm sát một quãng "
+                        "im 3–9 phút, trong khi bình thường 2 request cách nhau 2–4 giây. Từ 05/12/2026 máy đo tự mở kết nối mới "
+                        "sau khi máy thức; đây là lỗi phía máy đo, không tính vào điểm của Wealbee.")
     gh = (g.get("theo_nguon_ca_ky") or g["theo_nguon"]).get("github") or {}
     if gh.get("so_luot") is not None and bc.get("tu"):
         ngay = max(1, (_tg(bc["den"]) - _tg(bc["tu"])).days)
