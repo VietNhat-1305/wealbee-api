@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Danh mục các quỹ · Wealbee</title>
+<meta name="claude:search" content="Bản chụp dữ liệu danh mục cổ phiếu của các quỹ đầu tư tại Việt Nam mà bot giọng nói Wealbee đang dùng. Hai tab: danh mục từng quỹ (tỷ trọng, số cổ phiếu, giá trị) và quỹ cơ cấu danh mục (mã nào được quỹ mua thêm, bán bớt so với kỳ trước). Gõ mã cổ phiếu để xem quỹ nào đang nắm hoặc đang mua bán mã đó. Giao diện tối, bảng số liệu.">
+<style>
+/* VOICE: bảng số liệu nội bộ, gọn như trang gốc /du-lieu của bot
+   IDEA: bản chụp hai tab quỹ của trang nội bộ, xem được ngoài máy chủ
+   PICTURE: chính các bảng danh mục
+   COLOUR and TYPE: giữ màu và chữ của trang gốc (nền xanh đêm, nhấn xanh tín hiệu)
+   LAYOUT: tiêu đề, hai tab, ô mã + ô lọc, bảng */
+
+:root{color-scheme:dark;--bg:#07130d;--panel:#0c1d15;--panel2:#10271c;--ink:#e6f4ec;--muted:#93b3a2;--line:#1c3a2a;--acc:#00a862;--acc2:#34d08f;--do:#ff6b6b}
+*{box-sizing:border-box;min-width:0}
+body{overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+header{padding:28px max(4vw,16px) 8px}
+h1{font:600 26px/1.2 "Space Grotesk",Inter,sans-serif;margin:0 0 6px}
+header p{margin:0;color:var(--muted);max-width:70ch}
+nav{display:flex;flex-wrap:wrap;gap:8px;padding:16px max(4vw,16px) 0}
+button,.nut{font:500 14px Inter,sans-serif;min-height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+nav button[aria-pressed=true]{background:var(--acc);color:#03140b;border-color:var(--acc)}
+.thanh{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:14px max(4vw,16px)}
+input{font:15px Inter,sans-serif;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);min-height:40px}
+#ma{width:130px;text-transform:uppercase}#ma::placeholder{text-transform:none}#loc{flex:1 1 240px}#so{width:90px}
+main{padding:0 max(4vw,16px) 40px}
+.tom{display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 14px}
+.o{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;min-width:150px}
+.o b{display:block;font:600 20px "Space Grotesk",Inter,sans-serif}.o span{color:var(--muted);font-size:13px}
+.ghi{color:var(--muted);font-size:13px;margin:6px 0 12px;max-width:110ch}
+.ghi a,td a{color:var(--acc2)}
+.bang{overflow:auto;border:1px solid var(--line);border-radius:12px;max-height:70vh;margin-bottom:18px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:12.5px;padding:9px 10px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:hover td{background:rgba(0,168,98,.06)}
+td.s,th.s{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.duong{color:var(--acc2)}.am{color:var(--do)}
+h2{font:600 17px "Space Grotesk",Inter,sans-serif;margin:18px 0 8px}
+.loi{background:#2a1212;border:1px solid #5c2323;color:#ffd5d5;padding:12px 14px;border-radius:10px}
+details summary{cursor:pointer;color:var(--acc2)}
+details.quy{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:10px}
+details.quy>summary{color:var(--ink);font-weight:500;line-height:1.6}
+details.quy>summary .phu{color:var(--muted);font-weight:400}
+details.quy .bang{margin:10px 0 4px}
+.nhan{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;margin-left:6px;border:1px solid var(--line)}
+.nhan.cx{background:rgba(0,168,98,.18);color:var(--acc2)}.nhan.ut{background:rgba(255,193,7,.14);color:#ffd166}.nhan.tt{color:var(--muted)}
+tr.trung td{background:rgba(0,168,98,.16)}
+.hd{display:inline-block;font-size:12.5px;padding:1px 8px;border-radius:999px;white-space:nowrap}
+.hd.mua-moi{background:rgba(0,168,98,.28);color:#bff5da}.hd.mua-them{background:rgba(0,168,98,.14);color:var(--acc2)}
+.hd.ban-bot{background:rgba(255,107,107,.14);color:#ffb3b3}.hd.ban-het{background:rgba(255,107,107,.3);color:#ffd6d6}.hd.giu-nguyen{color:var(--muted)}
+.canh { color: #f0b429; font-weight: 600; }
+.chup{display:inline-block;margin-top:10px;font-size:13px;color:#ffd166;background:rgba(255,193,7,.1);border:1px solid rgba(255,193,7,.3);border-radius:10px;padding:6px 12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Danh mục các quỹ mà bot giọng nói Wealbee đang dùng</h1>
+  <p>Tab 5: danh mục từng quỹ (tỷ trọng, số cổ phiếu, giá trị). Tab 6: quỹ cơ cấu danh mục, so số cổ phiếu kỳ mới với kỳ trước từ báo cáo của chính quỹ.
+     Gõ mã để xem quỹ nào đang nắm hoặc đang mua bán mã đó.</p>
+  <div class="chup">Bản chụp lúc 21:25 07/12/2026. Trang này không tự cập nhật; bản chạy thật nằm trên máy chủ nội bộ của bot.</div>
+</header>
+<nav id="tab">
+  <button data-l="danh_muc_quy" data-h="danh-muc-quy" aria-pressed="true">5. Danh mục từng quỹ</button>
+  <button data-l="co_cau_quy" data-h="co-cau-quy" aria-pressed="false">6. Quỹ cơ cấu danh mục</button>
+</nav>
+<div class="thanh">
+  <input id="ma" placeholder="Mã, vd FPT" aria-label="Mã cổ phiếu (để trống: tất cả)" autocomplete="off">
+  <button id="xem">Xem</button>
+  <input id="loc" placeholder="Lọc trong bảng (tên, mã, quỹ…)" aria-label="Lọc">
+</div>
+<main id="noi"><div class="ghi">Đang tải dữ liệu…</div></main>
+<script>
+{
+const $ = s => document.querySelector(s);
+let loai = "danh_muc_quy";
+const so = (x, le = 1) => x == null || x === "" ? "–" : (Math.abs(x) < 0.5 * 10 ** -le ? 0 : Number(x)).toLocaleString("vi-VN", {minimumFractionDigits: le, maximumFractionDigits: le});
+const ngay = s => s ? s.slice(8, 10) + "/" + s.slice(5, 7) + "/" + s.slice(0, 4) : "–";
+const ky = s => s ? s.slice(5, 7) + "/" + s.slice(0, 4) : "–";
+const kyQuy = s => !s ? "–" : /^\d{4}-\d{2}-\d{2}/.test(s) ? ngay(s) : s.replace(/-/g, "/");
+const NHAN = {"chính xác": "cx", "ước tính": "ut", "chỉ có tỷ trọng": "tt"};
+const nhan = c => el("span", {class: "nhan " + (NHAN[c] || "tt")}, c);
+function el(tag, attrs = {}, ...con) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? e.className = v : e.setAttribute(k, v);
+  for (const c of con) if (c != null) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+const lk = (url, chu) => url ? el("a", {href: url, target: "_blank", rel: "noopener"}, chu) : "–";
+const sotd = (x, le = 1, mau = false) => el("td", {class: "s" + (mau && x != null ? (x > 0 ? " duong" : x < 0 ? " am" : "") : "")},
+                                            (mau && x > 0 ? "+" : "") + so(x, le));
+function bang(cot, hang) {           // cot: [{ten, s}], hang: [[td|string]]
+  const t = el("table", {}, el("thead", {}, el("tr", {}, ...cot.map(c => el("th", {class: c.s ? "s" : ""}, c.ten)))));
+  const b = el("tbody");
+  for (const h of hang) b.append(el("tr", h.trung ? {class: "trung"} : {}, ...h.map(x => x instanceof Node && x.tagName === "TD" ? x : el("td", {}, x ?? "–"))));
+  t.append(b);
+  return el("div", {class: "bang"}, t);
+}
+const o = (gia_tri, nhan) => el("div", {class: "o"}, el("b", {}, gia_tri), el("span", {}, nhan));
+
+
+const VE = {
+  danh_muc_quy(d) {
+    const dem = c => d.quy.filter(q => q.cach === c).length;
+    const ra = [el("div", {class: "tom"}, o(d.quy.length, "quỹ"), o(dem("chính xác"), "giá trị chính xác"), o(dem("ước tính"), "giá trị ước tính"),
+                   o(dem("chỉ có tỷ trọng"), "chỉ có tỷ trọng")),
+      el("div", {class: "ghi"}, `Chính xác: số cổ phiếu quỹ công bố × giá khớp ngày ${ngay(d.gia_ngay)} (VNDirect). `
+        + `Ước tính: % NAV × tổng NAV quỹ × tỷ giá bán Vietcombank (USD ${so(d.ty_gia.usd, 0)}, EUR ${so(d.ty_gia.eur, 0)}, lúc ${d.ty_gia.luc || "–"}); `
+        + "danh mục và NAV có thể khác ngày, chỉ có top 10 mã. Quỹ trong nước: Stag chỉ hiện tỷ trọng (quỹ mở top 10, ETF gần đủ danh mục), "
+        + `chưa có quy mô quỹ nên chưa tính ra tiền; Stag lấy lúc ${d.stag_luc || "–"}. Gõ mã để xem quỹ nào đang nắm mã đó. `
+        + `Chỉ hiện quỹ có cổ phiếu và các dòng cổ phiếu; tạm ẩn ${d.bo_qua.length} quỹ trái phiếu hoặc quỹ không có cổ phiếu.`)];
+    if (d.ma) {
+      ra.push(el("h2", {}, `Quỹ nào đang nắm ${d.ma} (${d.nam_ma.length} quỹ)`));
+      ra.push(d.nam_ma.length ? bang([{ten: "Quỹ"}, {ten: "Tên quỹ"}, {ten: "Nhóm"}, {ten: "Kỳ danh mục"}, {ten: "% NAV", s: 1}, {ten: "Số cổ phiếu", s: 1},
+                                       {ten: "Giá trị (tỷ đồng)", s: 1}, {ten: "Cách tính"}],
+          d.nam_ma.map(x => [x.quy, x.ten_quy, x.nhom, kyQuy(x.ky), sotd(x.tt, 2), sotd(x.cp, 0), sotd(x.gt_ty), el("td", {}, nhan(x.cach))]))
+        : el("div", {class: "ghi"}, `Chưa quỹ nào trong các nguồn trên có ${d.ma} trong danh mục công bố.`));
+    }
+    ra.push(el("h2", {}, "Danh mục từng quỹ"));
+    d.quy.forEach((q, i) => {
+      const tom = [q.pham_vi, "kỳ " + kyQuy(q.ky)];
+      if (q.tong_ty != null) tom.push(`${q.pham_vi === "top 10" ? "tổng top 10" : "tổng"} ≈ ${so(q.tong_ty, 0)} tỷ`);
+      if (q.nav_ty != null) tom.push(`NAV quỹ ≈ ${so(q.nav_ty, 0)} tỷ`);
+      const coMa = d.ma && q.dong.some(x => x.ma === d.ma);
+      ra.push(el("details", {class: "quy", ...((i < 2 && !d.ma) || coMa ? {open: ""} : {})},
+        el("summary", {}, `${q.ma} · ${q.ten} `, el("span", {class: "phu"}, `(${q.nhom}) · ${tom.join(" · ")}`), nhan(q.cach)),
+        el("div", {class: "ghi"}, "Nguồn: ", lk(q.nguon, q.nguon && q.nguon.replace(/^https?:\/\//, "").slice(0, 70)),
+           q.nav_goc ? ` · NAV công bố ${so(q.nav_goc.gia_tri / 1e6, 2)} triệu ${q.nav_goc.tien}, ngày ${ngay(q.nav_goc.ngay)}` : "",
+           q.nav_ccq ? ` · NAV/CCQ ${q.nav_ccq} đồng` : ""),
+        bang([{ten: "#", s: 1}, {ten: "Mã"}, {ten: q.nhom.includes("trong nước") || q.nhom === "quỹ trái phiếu" ? "Ngành" : "Tên"}, {ten: "% NAV", s: 1},
+              {ten: "Số cổ phiếu", s: 1}, {ten: "Giá (đồng)", s: 1}, {ten: "Giá trị (tỷ đồng)", s: 1}],
+          q.dong.map((x, j) => {
+            const tr = [sotd(j + 1, 0), el("td", {}, el("a", {href: "#", "data-ma": x.ma}, x.ma)), x.ten || "–", sotd(x.tt, 2), sotd(x.cp, 0), sotd(x.gia, 0), sotd(x.gt_ty)];
+            tr.trung = x.ma === d.ma;
+            return tr;
+          }))));
+    });
+    return ra;
+  },
+  co_cau_quy(d) {
+    const LOP = {"mua mới": "mua-moi", "mua thêm": "mua-them", "bán bớt": "ban-bot", "bán hết": "ban-het", "giữ nguyên": "giu-nguyen"};
+    const hd = h => el("td", {}, el("span", {class: "hd " + (LOP[h] || "")}, h));
+    const ty = v => v == null ? null : v / 1e9;
+    const ra = [el("div", {class: "tom"}, o(d.so_quy_nguon, "quỹ cổ phiếu có nguồn báo cáo"), o(d.so_quy_doc_duoc, "quỹ đọc được"),
+                   d.ma ? o(d.quy.length, `quỹ có ${d.ma} ở một trong hai kỳ`) : o(d.theo_ma.length, "mã có quỹ mua hoặc bán")),
+      el("div", {class: "ghi"}, "Đọc từ báo cáo hoạt động đầu tư hằng tháng hoặc BCTC của chính quỹ (toàn bộ danh mục cổ phiếu), so SỐ CỔ PHIẾU "
+        + "kỳ mới với kỳ trước. Số cổ phiếu tăng có thể do cổ tức bằng cổ phiếu, cổ phiếu thưởng hoặc quyền mua, không hẳn do quỹ mua trên sàn. "
+        + "Giá trị mua bán là ước tính = số cổ phiếu chênh × giá kỳ mới. Cột \"Khớp\" là số con số máy tìm thấy lại trong file gốc. "
+        + "Tự tìm báo cáo kỳ mới ngày 8, 15, 22 hằng tháng" + (d.lan_cap_nhat ? ` (lần gần nhất ${d.lan_cap_nhat}).` : "."))];
+    ra.push(el("h2", {}, d.ma ? `Các quỹ cơ cấu ${d.ma} thế nào` : "Mã được nhiều quỹ mua hoặc bán nhất"));
+    ra.push(el("div", {class: "ghi"}, "Ba cột đầu đếm quỹ mở chủ động. ETF mua bán theo chỉ số và theo lượng chứng chỉ phát hành hoặc mua lại, nên đếm riêng ở cột ETF. Quỹ mà máy chỉ tìm lại được dưới 90% con số trong file gốc không đưa vào bảng này."));
+    ra.push(bang([{ten: "Mã"}, {ten: "Quỹ chủ động mua (mới + thêm)", s: 1}, {ten: "Quỹ chủ động bán (bớt + hết)", s: 1}, {ten: "Giữ nguyên", s: 1},
+                  {ten: "Mua ước tính (tỷ)", s: 1}, {ten: "Bán ước tính (tỷ)", s: 1}, {ten: "ETF mua / bán", s: 1}, {ten: "Quỹ"}],
+      d.theo_ma.map(g => [el("td", {}, el("a", {href: "#", "data-ma": g.ma}, g.ma)), sotd(g.mua, 0), sotd(g.ban, 0), sotd(g.giu, 0),
+                          sotd(g.gt_mua_ty), sotd(g.gt_ban_ty), el("td", {class: "s"}, `${g.etf_mua} / ${g.etf_ban}`),
+                          g.quy.filter(x => x.hanh_dong !== "giữ nguyên").map(x => `${x.quy}${x.etf ? " (ETF)" : ""} ${x.hanh_dong}`).join(", ") || "–"])));
+    ra.push(el("h2", {}, "Từng quỹ"));
+    d.quy.forEach((q, i) => {
+      const dem = Object.entries(q.dem || {}).map(([k, v]) => `${v} ${k}`).join(" · ");
+      const tieu = q.loi_moi ? `chưa đọc được: ${q.loi_moi}` : `${q.ky_truoc || "?"} → ${q.ky_moi} · ${q.so_ma} mã cổ phiếu` + (dem ? ` · ${dem}` : "")
+        + (q.loi_truoc ? ` · kỳ trước lỗi: ${q.loi_truoc}` : "");
+      const coMa = d.ma && q.thay_doi.length;
+      ra.push(el("details", {class: "quy", ...((i < 2 && !d.ma) || coMa ? {open: ""} : {})},
+        el("summary", {}, `${q.quy}${q.etf ? " (ETF)" : ""} · ${q.ten || ""} `, el("span", {class: "phu"}, `(${q.cong_ty || "–"}) · ${tieu}`)),
+        el("div", {class: "ghi"}, "Báo cáo: ", lk(q.url_moi, "kỳ mới"), " · ", lk(q.url_truoc, "kỳ trước"),
+           q.kiem ? ` · khớp ${q.kiem} con số` : "",
+           q.kiem && (([a, b]) => a / b)(q.kiem.split("/").map(Number)) < 0.9 ? el("b", {class: "canh"}, " · bản scan mờ, máy chỉ tìm lại được một phần con số trong file gốc: mở file để đối chiếu") : "", q.cong_khop === false ? " · tổng các dòng lệch dòng tổng, cần đối chiếu" : "",
+           q.co_so_ty_le ? ` · tỷ lệ tính trên ${q.co_so_ty_le}` : "",
+           q.cap_nhat && !q.cap_nhat.startsWith("đã cập nhật") ? ` · tự cập nhật: ${q.cap_nhat}` : "", q.nav ? ` · NAV ${so(q.nav / 1e9)} tỷ (${q.don_vi || "VND"})` : ""),
+        q.thay_doi.length ? bang([{ten: "Mã"}, {ten: "Hành động"}, {ten: "SL kỳ trước", s: 1}, {ten: "SL kỳ mới", s: 1}, {ten: "Chênh SL", s: 1},
+                                   {ten: "% SL", s: 1}, {ten: "Giá trị kỳ mới (tỷ)", s: 1}, {ten: "Tỷ lệ trước (%)", s: 1}, {ten: "Tỷ lệ mới (%)", s: 1},
+                                   {ten: "Mua/bán ước tính (tỷ)", s: 1}],
+          q.thay_doi.map(x => { const r = [el("td", {}, el("a", {href: "#", "data-ma": x.ma}, x.ma)), hd(x.hanh_dong), sotd(x.sl_truoc, 0), sotd(x.sl_moi, 0),
+                                  sotd(x.chenh_sl, 0, true), sotd(x.pt_sl, 1, true), sotd(ty(x.gt_moi)), sotd(x.tl_truoc, 2), sotd(x.tl_moi, 2),
+                                  sotd(ty(x.gt_chenh_uoc), 1, true)]; r.trung = x.ma === d.ma; return r; }))
+          : el("div", {class: "ghi"}, q.loi_moi ? "" : "Chưa có kỳ trước để so.")));
+    });
+    if (d.ma && !d.quy.length) ra.push(el("div", {class: "ghi"}, `Chưa quỹ nào đọc được có ${d.ma} trong danh mục. Xoá ô mã để xem tất cả.`));
+    if ((d.chua_co_nguon || []).length) ra.push(el("div", {class: "ghi"}, "Chưa có nguồn báo cáo: "
+      + d.chua_co_nguon.map(x => `${x.quy} (${x.cong_ty}: ${x.ly_do})`).join("; ") + "."));
+    return ra;
+  }
+};
+
+const GOC = {};
+function theoMaDMQ(g, ma) {            // như du_lieu.danh_muc_quy(ma) trên máy chủ
+  if (!ma) return {...g, ma: "", nam_ma: []};
+  const nam = [];
+  for (const q of g.quy) for (const d of q.dong) if (d.ma === ma) nam.push({quy: q.ma, ten_quy: q.ten, nhom: q.nhom, ky: q.ky, ...d});
+  nam.sort((a, b) => (-(a.gt_ty || -1)) - (-(b.gt_ty || -1)) || b.tt - a.tt);
+  return {...g, ma, nam_ma: nam};
+}
+const MUA = ["mua mới", "mua thêm"], BAN = ["bán bớt", "bán hết"];
+function theoMaCCQ(g, ma) {            // như du_lieu.co_cau_quy(ma) trên máy chủ
+  if (!ma) return g;
+  const t = {ma, mua: 0, ban: 0, giu: 0, gt_mua: 0, gt_ban: 0, etf_mua: 0, etf_ban: 0, quy: []};
+  for (const q of g.quy) {
+    if (!q.tin_cay) continue;
+    for (const x of q.thay_doi) {
+      if (x.ma !== ma) continue;
+      if (q.etf) { t.etf_mua += MUA.includes(x.hanh_dong); t.etf_ban += BAN.includes(x.hanh_dong); }
+      else if (MUA.includes(x.hanh_dong)) { t.mua++; t.gt_mua += x.gt_chenh_uoc || 0; }
+      else if (BAN.includes(x.hanh_dong)) { t.ban++; t.gt_ban += -(x.gt_chenh_uoc || 0); }
+      else t.giu++;
+      t.quy.push({quy: q.quy, etf: q.etf, ...x});
+    }
+  }
+  t.quy.sort((a, b) => a.hanh_dong < b.hanh_dong ? -1 : a.hanh_dong > b.hanh_dong ? 1 : 0);
+  t.gt_mua_ty = Math.round(t.gt_mua / 1e8) / 10; t.gt_ban_ty = Math.round(t.gt_ban / 1e8) / 10;
+  const quy = g.quy.map(q => ({...q, thay_doi: q.thay_doi.filter(x => x.ma === ma)})).filter(q => q.thay_doi.length);
+  return {...g, ma, quy, theo_ma: t.quy.length ? [t] : []};
+}
+const THEO_MA = {danh_muc_quy: theoMaDMQ, co_cau_quy: theoMaCCQ};
+
+function loc() {
+  const q = $("#loc").value.trim().toLowerCase();
+  const co = x => x.textContent.toLowerCase().includes(q);
+  document.querySelectorAll("tbody tr").forEach(tr => tr.hidden = q && !co(tr));
+  document.querySelectorAll("details.quy").forEach(dq => {     // trùng tên quỹ: hiện cả danh mục; không thì chỉ giữ quỹ có dòng khớp
+    const ten = co(dq.querySelector("summary"));
+    if (ten) dq.querySelectorAll("tbody tr").forEach(tr => tr.hidden = false);
+    dq.hidden = q && !ten && ![...dq.querySelectorAll("tbody tr")].some(tr => !tr.hidden);
+  });
+}
+async function tai() {
+  const ma = $("#ma").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+  const noi = $("#noi");
+  try {
+    if (!GOC[loai]) {
+      noi.replaceChildren(el("div", {class: "ghi"}, "Đang tải dữ liệu…"));
+      const r = await fetch(loai + ".json");
+      if (!r.ok) throw new Error(r.status);
+      GOC[loai] = await r.json();
+    }
+    noi.replaceChildren(...VE[loai](THEO_MA[loai](GOC[loai], ma)).filter(Boolean));
+  } catch (e) { noi.replaceChildren(el("div", {class: "loi"}, "Không tải được dữ liệu của tab này. Tải lại trang để thử lại.")); }
+  loc();
+}
+function chonTab(b) {
+  loai = b.dataset.l;
+  document.querySelectorAll("#tab button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  tai();
+}
+$("#tab").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (location.hash !== "#" + b.dataset.h) history.replaceState(null, "", "#" + b.dataset.h);
+  chonTab(b);
+});
+window.addEventListener("hashchange", () => {
+  const b = document.querySelector(`#tab button[data-h="${location.hash.slice(1)}"]`);
+  if (b && b.dataset.l !== loai) chonTab(b);
+});
+$("#noi").addEventListener("click", e => {
+  const a = e.target.closest("a[data-ma]"); if (!a) return;
+  e.preventDefault(); $("#ma").value = a.dataset.ma; tai(); window.scrollTo({top: 0, behavior: "smooth"});
+});
+$("#xem").onclick = tai;
+$("#ma").addEventListener("keydown", e => e.key === "Enter" && tai());
+$("#loc").addEventListener("input", loc);
+const dau = document.querySelector(`#tab button[data-h="${location.hash.slice(1)}"]`) || document.querySelector("#tab button");
+chonTab(dau);
+}
+</script>
+</body>
+</html>
