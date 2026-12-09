@@ -611,6 +611,11 @@ def tao(ghi: bool = True) -> dict:
                          + (f" ({ngay_vn(fr['tu'])}–{ngay_vn(fr['den'])}, lúc API mới ra mắt)" if fr["tu"] else "")
                          + ". Chưa đủ để chấm điểm. Muốn đánh giá gói Free cần khoá của một tài khoản tự phục vụ khác.") \
         if not fr["du_lieu_du"] else None
+    try:                                                             # mục "Dữ liệu bot giọng nói cần" (wb_api/nguon_bot.py)
+        from . import nguon_bot
+        bc["nguon_bot"] = nguon_bot.gop()
+    except Exception as e:  # noqa: BLE001
+        bc["nguon_bot_loi"] = str(e)[:200]
     if ghi:
         from . import thay_doi
         try:

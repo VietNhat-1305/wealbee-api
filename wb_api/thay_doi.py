@@ -6,6 +6,8 @@ Chống báo nhầm vì nhiễu mạng:
 - Lỗi: báo ngay lượt đầu xuất hiện.
 - Mỗi tình trạng chỉ báo 1 lần lúc bắt đầu và 1 lần khi hết ("đã hồi phục"), không lặp lại mỗi giờ.
 - Một lần: điểm tổng đổi ≥ 3, tiêu chí đổi xếp hạng, số công ty được phủ đổi, có BCTC nghi lệch kỳ mới.
+- Dữ liệu bot giọng nói cần (nguon_bot.py): API thêm / bỏ đường, gói thêm / bỏ sản phẩm, nhu cầu đổi trạng thái
+  (Chưa có → Có…), chất lượng phần đã có đổi xếp hạng.
 """
 from __future__ import annotations
 
@@ -105,6 +107,35 @@ def chup(bc: dict) -> dict:
     return out
 
 
+TT_NGUON = {"co": 3, "mot_phan": 2, "app": 1, "chua": 0}
+TEN_TT_NGUON = {"co": "Có", "mot_phan": "Một phần", "app": "Chỉ app có", "chua": "Chưa có"}
+
+
+def so_nguon_bot(cu: dict | None, moi: dict | None) -> tuple[list[str], list[str]]:
+    """So 2 ảnh chụp nguon_bot.chup(): (cải thiện, tệ đi)."""
+    cai, te = [], []
+    if not cu or not moi:
+        return cai, te
+    them, bo = sorted(set(moi["duong"]) - set(cu["duong"])), sorted(set(cu["duong"]) - set(moi["duong"]))
+    if them:
+        cai.append(f"Wealbee API thêm {len(them)} đường: {', '.join(them[:6])}")
+    if bo:
+        te.append(f"Wealbee API bỏ {len(bo)} đường: {', '.join(bo[:6])}")
+    sp_them, sp_bo = sorted(set(moi["san_pham"]) - set(cu["san_pham"])), sorted(set(cu["san_pham"]) - set(moi["san_pham"]))
+    if sp_them:
+        cai.append("Gói Doanh nghiệp thêm sản phẩm: " + ", ".join(sp_them))
+    if sp_bo:
+        te.append("Gói Doanh nghiệp mất sản phẩm: " + ", ".join(sp_bo))
+    for ma, (ten, tt, xep) in moi["nhu_cau"].items():
+        _, tt0, xep0 = (cu["nhu_cau"].get(ma) or [ten, None, None])
+        if tt0 in TT_NGUON and tt != tt0:
+            (cai if TT_NGUON[tt] > TT_NGUON[tt0] else te).append(
+                f"Dữ liệu bot cần · {ten}: {TEN_TT_NGUON[tt0]} → {TEN_TT_NGUON[tt]}")
+        elif xep0 in HANG and xep in HANG and xep != xep0:
+            (cai if HANG[xep] > HANG[xep0] else te).append(f"Chất lượng dữ liệu · {ten}: {XEP[xep0]} → {XEP[xep]}")
+    return cai, te
+
+
 def cap_nhat(rs: list[dict], bc: dict) -> dict | None:
     """Gọi sau mỗi lần dựng báo cáo; có thay đổi đáng kể thì ghi 1 bản báo cáo mới. Trả về bản mới (hoặc None)."""
     if not TRANG_THAI.exists():                                       # lần đầu: chỉ ghi mốc, chưa có gì để so
@@ -155,6 +186,11 @@ def cap_nhat(rs: list[dict], bc: dict) -> dict | None:
             them = sorted(set(s["lech_ky"]) - set(t.get("lech_ky") or []))
             if them:
                 te.append(f"{TEN_GOI[goi]}: thêm {len(them)} BCTC nghi lệch kỳ: {', '.join(them[:6])}")
+    from . import nguon_bot
+    nb_moi = nguon_bot.chup(bc.get("nguon_bot"))
+    c2, t2 = so_nguon_bot(tt.get("nguon_bot"), nb_moi)
+    cai += c2
+    te += t2
     ban = None
     if cai or te:
         ban = {"luc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cai_thien": cai, "te_di": te, "diem": diem,
@@ -166,5 +202,6 @@ def cap_nhat(rs: list[dict], bc: dict) -> dict | None:
         RA.parent.mkdir(parents=True, exist_ok=True)
         RA.write_text(json.dumps(ma_hoa.goi(ds[:300]), separators=(",", ":")), encoding="utf-8")
     TRANG_THAI.parent.mkdir(parents=True, exist_ok=True)
-    TRANG_THAI.write_text(json.dumps(ma_hoa.goi({"tinh_trang": moi, "chup": sau, "phien_ban": PHIEN_BAN})), encoding="utf-8")
+    TRANG_THAI.write_text(json.dumps(ma_hoa.goi({"tinh_trang": moi, "chup": sau, "phien_ban": PHIEN_BAN,
+                                                 "nguon_bot": nb_moi or tt.get("nguon_bot")})), encoding="utf-8")
     return ban

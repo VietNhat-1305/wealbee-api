@@ -1,5 +1,6 @@
 // Trang báo cáo đánh giá Wealbee Data API (giải mã bằng mật khẩu nội bộ). Số liệu do wb_api/bao_cao.py dựng mỗi giờ.
-// Bố cục: kết luận → vấn đề cần trao đổi → điểm mạnh / đã cải thiện → bảng chấm → biểu đồ → chi tiết → gói Free → phương pháp.
+// Bố cục: kết luận → vấn đề cần trao đổi → điểm mạnh / đã cải thiện → bảng chấm → dữ liệu bot cần (có / thiếu / đối chiếu)
+// → biểu đồ → chi tiết → gói Free → phương pháp.
 const XEP = {dat: 'Đạt', kha: 'Khá', chua_dat: 'Chưa đạt', chua_du: 'Chưa đủ dữ liệu'};
 const MUC = {cao: 'Cao', trung_binh: 'Trung bình', thap: 'Thấp'};
 const TEN_NGUON = {github: 'Mỹ (GitHub Actions)', 'may-vn': 'Việt Nam'};
@@ -39,7 +40,7 @@ function hero(bc) {
     <h1 style="margin-top:12px">Đánh giá Wealbee Data API</h1>
     <p class="mut">Đo tự động mỗi giờ từ ${bc.nguon.map(n => TEN_NGUON[n] || n).join(' và ')}, chấm theo 11 tiêu chí của một API dữ liệu
     cho doanh nghiệp. Số liệu từ ${tg(bc.tu)} đến ${tg(bc.den)}.${bc.cap_nhat_api?.dung_de_cham ? ` Phần vận hành (sẵn sàng, độ trễ, lỗi) chấm trên
-    số đo sau bản cập nhật API đêm 11/11 để phản ánh API hiện tại.` : ''}</p></section>`;
+    số đo sau bản cập nhật API đêm 11/11 để phản ánh API hiện tại.` : ''}${bc.nguon_bot ? ` <a href="#du-lieu-bot">Xem dữ liệu bot giọng nói cần: API đã có gì, còn thiếu gì ↓</a>` : ''}</p></section>`;
 }
 
 function ketLuan(bc) {
@@ -209,6 +210,110 @@ function apiKhac(bc) {
     nguồn gốc số liệu hay lịch sử phiên bản như Wealbee. API tin của app Wealbee là API nội bộ của app, nay đã có /news trong Data API thay thế.</div>`);
 }
 
+// ---------------------------------------------------------------- Dữ liệu bot giọng nói cần (wb_api/nguon_bot.py)
+const TT_NB = {co: ['dat', 'Có'], mot_phan: ['kha', 'Một phần'], app: ['chua_du', 'Chỉ app có'], chua: ['chua_dat', 'Chưa có']};
+const DIEM_NB = {co: 3, mot_phan: 2, app: 1, chua: 0};
+const UU_NB = {cao: 0, trung_binh: 1, thap: 2};
+const gtNb = t => t.gia_tri == null ? '—' : t.don_vi === '%' ? pt(t.gia_tri) + '%' : so(t.gia_tri, Number.isInteger(t.gia_tri) ? 0 : 1) + ' ' + esc(t.don_vi);
+const ttNb = n => `<span class="tag ${TT_NB[n.trang_thai][0]}">${TT_NB[n.trang_thai][1]}</span>`;
+
+function nguonBot(bc) {
+  const nb = bc.nguon_bot;
+  if (!nb) return '';
+  const t = nb.tong, d = t.dem, cl = t.chat_luong;
+  const dau = `<div class="grid g5" style="margin:4px 0 14px">
+    <div class="card kpi"><div class="l">Mức đáp ứng dữ liệu bot cần</div><div class="v">${pt(t.dap_ung)}%</div>
+      <div class="bar" style="margin:8px 0 4px"><i style="width:${t.dap_ung || 0}%"></i></div>
+      <div class="xs mut2">tính theo ưu tiên: Có 100%, Một phần 50%, Chỉ app có 25%</div></div>
+    <div class="card kpi"><div class="l">${t.so} loại dữ liệu bot đang dùng</div><div class="v" style="font-size:18px;line-height:1.6">
+      <span class="tag dat">Có ${d.co}</span> <span class="tag kha">Một phần ${d.mot_phan}</span><br>
+      <span class="tag chua_du">Chỉ app có ${d.app}</span> <span class="tag chua_dat">Chưa có ${d.chua}</span></div></div>
+    <div class="card kpi"><div class="l">Chất lượng phần API đã có</div><div class="v">${cl == null ? '—' : so(cl, 1) + '<span class="sm mut">/100</span>'}</div>
+      <div class="sm">${t.xep_chat_luong ? `<span class="tag ${t.xep_chat_luong}">${XEP[t.xep_chat_luong]}</span>` : ''}
+      <span class="xs mut2">độ tươi, độ đủ, độ sâu, khớp nguồn</span></div></div>
+    <div class="card kpi"><div class="l">Kiểm API lần cuối</div><div class="v" style="font-size:18px">${tg(nb.luc)}</div>
+      <div class="xs mut2">${so(nb.api.so_duong)} đường trong openapi.json · đo từ ${TEN_NGUON[nb.nguon] || esc(nb.nguon)}</div></div></div>`;
+  const co = nb.nhu_cau.filter(n => n.trang_thai === 'co' || n.trang_thai === 'mot_phan');
+  const chiTiet = n => {
+    const c = n.chat_luong;
+    if (n.kieu === 'co_san') return '<span class="xs mut2">chấm ở bảng 11 tiêu chí và mục tin tức phía trên</span>';
+    if (!c) return '<span class="xs mut2">chỉ thiếu độ phủ, xem bảng việc cho đội dev</span>';
+    return `<details><summary class="sm" style="cursor:pointer">${c.diem == null ? '—' : `<b>${so(c.diem, 1)}</b>/100`}
+      <span class="tag ${c.xep}">${XEP[c.xep]}</span></summary><table style="margin-top:6px">${c.tieu_chi.map(x => `<tr>
+      <td class="xs">${esc(x.ten)}<div class="mut2">${esc(x.nguong)}</div></td><td class="n xs">${gtNb(x)}</td>
+      <td class="n"><span class="tag ${x.xep}">${XEP[x.xep]}</span></td></tr>`).join('')}</table></details>`;
+  };
+  const bangCo = `<div style="overflow-x:auto"><table style="table-layout:fixed;min-width:860px">
+    <colgroup><col style="width:24%"><col style="width:38%"><col style="width:11%"><col style="width:27%"></colgroup>
+    <tr><th>Dữ liệu bot cần</th><th>Trên Wealbee Data API</th><th class="n">Trạng thái</th><th>Chất lượng</th></tr>
+    ${co.map(n => `<tr style="vertical-align:top"><td class="sm"><b>${esc(n.ten)}</b><div class="xs mut2">Bot dùng để: ${esc(n.bot_dung)}</div></td>
+      <td class="xs" style="overflow-wrap:anywhere">${esc(n.ly_do)}${n.duong.length ? `<div class="mut2">${n.duong.map(esc).join(' · ')}</div>` : ''}</td>
+      <td class="n">${ttNb(n)}</td><td>${chiTiet(n)}</td></tr>`).join('')}</table></div>`;
+  return the(`Dữ liệu bot giọng nói cần: Wealbee API đã có gì <span class="pill" style="vertical-align:3px">tự cập nhật</span>`,
+    `<div class="sm mut" style="margin-bottom:10px">Bot giọng nói Wealbee đang lấy ${t.so} loại dữ liệu. Bảng này đối chiếu từng loại với Wealbee Data API.
+    Mỗi lượt quét, bộ đo đọc openapi.json và /me của API. Khi API thêm hoặc bỏ đường, hoặc lần đo trước đã quá 3 giờ, bộ đo tự gọi thử, chấm lại
+    và ghi vào Nhật ký thay đổi.</div>${dau}<h3 style="margin:6px 0 8px">Đang có trên Data API (${co.length})</h3>${bangCo}`, 'id="du-lieu-bot"');
+}
+
+function viecDev(bc) {
+  const nb = bc.nguon_bot;
+  if (!nb) return '';
+  const ds = nb.nhu_cau.filter(n => n.trang_thai !== 'co')
+    .sort((a, b) => UU_NB[a.uu_tien] - UU_NB[b.uu_tien] || DIEM_NB[a.trang_thai] - DIEM_NB[b.trang_thai]);
+  const chua = nb.duong_chua_doi_chieu || [];
+  return the(`Còn thiếu: việc đề xuất cho đội dev Wealbee API <span class="pill" style="vertical-align:3px">${ds.length}</span>`,
+    `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><div class="sm mut" style="flex:1;min-width:260px">
+    Xếp theo ưu tiên cho bot. Những loại "Chỉ app có" là Wealbee đã có số trong app wealbee.com, chỉ cần mở ra Data API.
+    Loại nào API bổ sung, bảng tự chuyển sang mục "Đang có" ở lượt quét sau.</div>
+    <button class="btn sec" id="nb-csv">Tải danh sách cho đội dev (CSV)</button></div>
+    <div style="overflow-x:auto"><table style="table-layout:fixed;min-width:900px">
+    <colgroup><col style="width:9%"><col style="width:19%"><col style="width:22%"><col style="width:17%"><col style="width:33%"></colgroup>
+    <tr><th>Ưu tiên</th><th>Dữ liệu</th><th>Hiện trạng</th><th>Bot đang lấy ở</th><th>Đề xuất cho Data API</th></tr>
+    ${ds.map(n => `<tr style="vertical-align:top"><td><span class="bc-muc ${n.uu_tien}">${MUC[n.uu_tien]}</span></td>
+      <td class="sm"><b>${esc(n.ten)}</b><div class="xs mut2">${esc(n.bot_dung)}</div></td>
+      <td class="xs" style="overflow-wrap:anywhere">${ttNb(n)}<div style="margin-top:4px">${esc(n.ly_do)}</div></td>
+      <td class="xs mut" style="overflow-wrap:anywhere">${esc(n.nguon)}<div class="mut2">${esc(n.module)}</div></td>
+      <td class="xs" style="overflow-wrap:anywhere">${esc(n.de_xuat)}</td></tr>`).join('')}</table></div>
+    ${chua.length ? `<div class="sm" style="margin-top:12px"><b>Đường API mới chưa đối chiếu với nhu cầu nào:</b> ${chua.map(esc).join(', ')}</div>` : ''}
+    ${nb.ghi_chu_ban_quyen ? `<div class="xs mut2" style="margin-top:10px">${esc(nb.ghi_chu_ban_quyen)}</div>` : ''}`);
+}
+
+function doiChieuNguon(bc) {
+  const dc = bc.nguon_bot?.doi_chieu;
+  if (!dc) return '';
+  const ten = Object.fromEntries((bc.nguon_bot.nhu_cau || []).map(n => [n.ma, n.ten]));
+  const muc = Object.entries(dc.muc || {});
+  const dong = ([ma, m]) => m.loi ? `<tr><td class="sm"><b>${esc(ten[ma] || ma)}</b></td><td colspan="3" class="xs down">${esc(m.loi)}</td></tr>`
+    : `<tr><td class="sm"><b>${esc(ten[ma] || ma)}</b>${m.doi_tuong === 'app' ? ' <span class="pill">số của app, tham khảo</span>' : ''}
+      <div class="xs mut2">so với ${esc(m.nguon_bot)}</div></td>
+      <td class="n"><b class="${m.pt_khop >= 98 ? 'up' : m.pt_khop < 90 ? 'down' : ''}">${pt(m.pt_khop)}%</b><div class="xs mut2">${so(m.khop)}/${so(m.n)} số</div></td>
+      <td class="n sm">${m.khac_ky ? so(m.khac_ky) : '0'}</td>
+      <td class="xs">${(m.lech || []).length ? m.lech.slice(0, 5).map(x => `${esc(x.ten)} (${esc(x.ky)}): API ${so(x.api, 2)}, bot ${so(x.bot, 2)}`).join('<br>') : '<span class="mut2">không có</span>'}
+      ${(m.quy_bot_thieu_api || []).length ? `<div class="mut2">Quỹ bot có, API chưa có: ${m.quy_bot_thieu_api.map(esc).join(', ')}</div>` : ''}
+      ${(m.ctck_bot_thieu_api || []).length ? `<div class="mut2">Công ty bot có, API chưa có: ${m.ctck_bot_thieu_api.map(esc).join(', ')}</div>` : ''}</td></tr>`;
+  return the('Đối chiếu số liệu API với nguồn bot đang dùng', `<div class="sm mut" style="margin-bottom:10px">Chạy trên máy có bot giọng nói, lúc ${tg(dc.luc)}
+    ${dc.con_moi ? '' : '<span class="tag chua_dat">cũ hơn 3 ngày, không dùng để chấm</span>'}. Cùng kỳ mới so; khác kỳ (một bên mới hơn) đếm riêng.
+    Ngưỡng khớp: tỷ trọng quỹ lệch ≤ 0,1 điểm %, tự doanh lệch ≤ 0,5 tỷ, vĩ mô lệch ≤ 0,1%, giá lệch ≤ 0,5%.</div>
+    <div style="overflow-x:auto"><table><tr><th>Dữ liệu</th><th class="n">Khớp</th><th class="n">Khác kỳ</th><th>Ví dụ lệch</th></tr>${muc.map(dong).join('')}</table></div>
+    <div class="xs mut2" style="margin-top:8px">Dòng "số của app, tham khảo": Data API chưa có loại này nên so số của app wealbee.com, không dùng để chấm Data API.
+    Lệch chỉ cho biết hai nguồn khác nhau, chưa nói bên nào sai: cần mở báo cáo gốc của quỹ hoặc công ty để xác định.</div>
+    ${(dc.canh_bao || []).length ? `<div class="sm" style="margin-top:10px"><b class="down">Cần cập nhật danh mục nhu cầu:</b><ul>${dc.canh_bao.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}`);
+}
+
+function taiCsvDev(nb) {
+  const cot = ['Ưu tiên', 'Nhóm', 'Dữ liệu', 'Hiện trạng', 'Chi tiết hiện trạng', 'Bot dùng để', 'Bot đang lấy ở', 'Mã bot', 'Đề xuất cho Data API'];
+  const ds = nb.nhu_cau.filter(n => n.trang_thai !== 'co')
+    .sort((a, b) => UU_NB[a.uu_tien] - UU_NB[b.uu_tien] || DIEM_NB[a.trang_thai] - DIEM_NB[b.trang_thai]);
+  const o = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = [cot, ...ds.map(n => [MUC[n.uu_tien], n.nhom, n.ten, TT_NB[n.trang_thai][1], n.ly_do, n.bot_dung, n.nguon, n.module, n.de_xuat])]
+    .map(r => r.map(o).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + csv], {type: 'text/csv;charset=utf-8'}));
+  a.download = `wealbee-api-du-lieu-can-bo-sung-${new Date(nb.luc).toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
 async function thayDoi(mk) {
   const r = await fetch('thay_doi.enc', {cache: 'no-store'});
   if (!r.ok) return '';
@@ -250,7 +355,10 @@ async function main() {
   if (bc.phien_ban !== 2) { khung.innerHTML = '<div class="card empty">Báo cáo đang được dựng lại theo cách tính mới, quay lại sau ít phút.</div>'; return; }
   const td = await thayDoi(mk);
   khung.innerHTML = `${hero(bc)}${ketLuan(bc)}${kpis(bc)}
-    <div class="grid" style="margin-top:16px">${vanDe(bc)}${manhVaSua(bc)}${bangTieuChi(bc)}${capNhat(bc)}${bieuDo(bc)}${bangEp(bc)}${duLieu(bc)}
+    <div class="grid" style="margin-top:16px">${vanDe(bc)}${manhVaSua(bc)}${bangTieuChi(bc)}${nguonBot(bc)}${viecDev(bc)}${doiChieuNguon(bc)}
+      ${capNhat(bc)}${bieuDo(bc)}${bangEp(bc)}${duLieu(bc)}
       ${tinTuc(bc)}${rlBaoMat(bc)}${goiFree(bc)}${apiKhac(bc)}${td}${phuongPhap(bc)}</div>`;
+  const nut = $('#nb-csv');
+  if (nut) nut.onclick = () => taiCsvDev(bc.nguon_bot);
 }
 main();

@@ -88,6 +88,11 @@ def main(argv=None) -> int:
         else:
             print(f"{r['goi']}: " + (f"máy đo mất mạng, bỏ lượt này ({r['mat_mang'][:60]})" if r.get("mat_mang") else
                                      str(r.get('bo_qua') or r.get('sai_goi') or r.get('loi_cau_hinh') or r.get('loi'))))
+    try:                                                             # đối chiếu nguồn dữ liệu bot giọng nói (tự đo lại khi API đổi)
+        from . import nguon_bot
+        print("nguồn bot", json.dumps(nguon_bot.chay(a.nguon), ensure_ascii=False)[:400])
+    except Exception as e:  # noqa: BLE001 - lỗi phần này không chặn bộ quét / báo cáo
+        print("nguồn bot lỗi:", str(e)[:200])
     if a.dong_bo or a.nguon == "github":
         for d in dong_bo.chay():
             print("đồng bộ", json.dumps(d, ensure_ascii=False))
