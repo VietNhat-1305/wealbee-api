@@ -25,6 +25,7 @@ import json
 import os
 import re
 import statistics
+import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -49,7 +50,7 @@ TRONG_SO = {"cao": 3, "trung_binh": 2, "thap": 1}
 DIEM_TT = {"co": 1.0, "mot_phan": 0.5, "app": 0.25, "chua": 0.0}
 TEN_TT = {"co": "Có", "mot_phan": "Một phần", "app": "Chỉ app wealbee.com có", "chua": "Chưa có"}
 # Đường Data API đã biết, không thuộc nhu cầu nào của bot (không cần báo "chưa đối chiếu")
-DUONG_BIET = [r"^/v1/(health|me|filings|events|sources|webhook_endpoints)(/|$)", r"^/v1/companies(/\{ticker\})?$",
+DUONG_BIET = [r"^/v1/(health|me|filings|events|sources|webhook_endpoints)(/|$)", r"^/v1/market$", r"^/v1/companies(/\{ticker\})?$",
               r"^/v1/companies/\{ticker\}/statements/latest$"]
 
 # Chấm chất lượng phần dữ liệu ĐÃ CÓ: (khoá trong so_lieu, tên, Đạt, Khá, lớn hơn là tốt, đơn vị).
@@ -144,7 +145,14 @@ def danh_muc() -> dict | None:
 
 
 def _get(c: httpx.Client, url: str, **params):
-    r = c.get(url, params=params or None)
+    for lan in range(3):                                         # 429 (vừa có lượt bắn dồn của bộ đo): chờ Retry-After rồi gọi lại
+        r = c.get(url, params=params or None)
+        if r.status_code != 429 or lan == 2:
+            break
+        try:
+            time.sleep(min(30, float(r.headers.get("retry-after") or 2)))
+        except ValueError:
+            time.sleep(2)
     try:
         j = r.json()
     except ValueError:
@@ -204,37 +212,69 @@ def _quy_phai_co() -> date:
     return date(h.year, 3 * ((h.month - 1) // 3) + 1, 1) - timedelta(days=1)
 
 
-def _do_duong(c: httpx.Client, duong: str, op: dict) -> dict:
-    """Gọi thử 1 đường khớp nhu cầu: có trả dữ liệu không, lịch sử dài bao nhiêu năm."""
-    ten_ts = {p.get("name") for p in op.get("parameters") or []}
+def _dien(duong: str, the: dict) -> str | None:
+    """Điền tham số đường: {ticker} = FPT, {code} = VNINDEX (chỉ đường chỉ số), {fund_id} = quỹ đầu tiên. Không điền được thì None."""
     p = duong.replace("{ticker}", "FPT")
-    if "{" in p:
-        return {"duong": duong, "do": False}
-    ts = {}
-    if "ticker" in ten_ts:
-        ts["ticker"] = "FPT"
-    if "limit" in ten_ts:
-        ts["limit"] = 100
-    for k in ("from", "since", "start", "start_date", "from_date", "date_from"):
-        if k in ten_ts:
-            ts[k] = "2015-01-01"
-            break
-    try:
-        st, j = _get(c, p.removeprefix("/v1"), **ts)
-    except httpx.HTTPError as e:
-        return {"duong": duong, "do": True, "status": 0, "loi": type(e).__name__}
+    if "/indices/" in p:
+        p = p.replace("{code}", "VNINDEX")
+    if the.get("fund_id"):
+        p = p.replace("{fund_id}", the["fund_id"])
+    return None if "{" in p else p
+
+
+def _hang_ngay(j) -> tuple[list, list[date]]:
     hang = _ds(j) or ((j.get("candles") or j.get("items") or []) if isinstance(j, dict) else [])
     ngay = sorted(d for x in hang[:5000] if isinstance(x, dict)
                   for k, v in x.items() if (k in ("t", "time") or "date" in k or k.endswith("_at")) and (d := _ngay(v)))
+    return hang, ngay
+
+
+def _do_duong(c: httpx.Client, duong: str, op: dict, the: dict) -> dict:
+    """Gọi thử 1 đường khớp nhu cầu: có dữ liệu không, lịch sử từ bao giờ (gọi từ 2015), số mới nhất cách nay bao lâu."""
+    q = {p.get("name") for p in op.get("parameters") or [] if p.get("in") == "query"}
+    p = _dien(duong, the)
+    if not p:
+        return {"duong": duong, "do": False}
+    ts = {}
+    if "ticker" in q:
+        ts["ticker"] = "FPT"
+    if "limit" in q:
+        ts["limit"] = 500
+    moc = next((k for k in ("since", "from", "start", "start_date", "from_date", "date_from") if k in q), None)
+    if moc:
+        ts[moc] = "2015-01-01"
+    try:
+        st, j = _get(c, p.removeprefix("/v1"), **ts)
+        if st == 400 and "limit" in ts:                         # giới hạn limit nhỏ hơn
+            ts["limit"] = 100
+            st, j = _get(c, p.removeprefix("/v1"), **ts)
+        hang, ngay = _hang_ngay(j) if st == 200 else ([], [])
+        if st == 200 and not hang and "ticker" in ts:          # mã mẫu không có dữ liệu (VD không có giao dịch nội bộ): gọi toàn thị trường
+            ts.pop("ticker")
+            st, j = _get(c, p.removeprefix("/v1"), **ts)
+            hang, ngay = _hang_ngay(j) if st == 200 else ([], [])
+        moi = ngay[-1] if ngay else None
+        if moc and hang:                                         # trang đầu từ 2015 là số cũ nhất; gọi thêm 1 lần để lấy số mới nhất
+            st2, j2 = _get(c, p.removeprefix("/v1"), **{**ts, moc: (datetime.now(VN).date() - timedelta(days=20)).isoformat()})
+            ng2 = _hang_ngay(j2)[1] if st2 == 200 else []
+            moi = max([moi, *ng2[-1:]]) if moi else (ng2[-1] if ng2 else None)
+    except httpx.HTTPError as e:
+        return {"duong": duong, "do": True, "status": 0, "loi": type(e).__name__}
+    hom_nay = datetime.now(VN).date()
     out = {"duong": duong, "do": True, "status": st, "so_dong": len(hang)}
     if ngay:
-        out.update(tu=ngay[0].isoformat(), den=ngay[-1].isoformat(), so_nam=round((ngay[-1] - ngay[0]).days / 365.25, 1))
+        out.update(tu=ngay[0].isoformat(), den=moi.isoformat(), so_nam=round((hom_nay - ngay[0]).days / 365.25, 1),
+                   cach_ngay=max(0, (hom_nay - moi).days))
     return out
 
 
 def _trang_thai_duong(n: dict, do: list[dict]) -> tuple[str, str]:
-    """Nhu cầu chung: có đường khớp mẫu -> theo kết quả gọi thử."""
+    """Nhu cầu chung: có đường khớp mẫu -> theo kết quả gọi thử. Có `mau_chinh` thì đường chính phải có dữ liệu mới là "Có"."""
     tot = [d for d in do if d.get("status") == 200 and d.get("so_dong")]
+    if tot and n.get("mau_chinh") and not any(re.search(n["mau_chinh"], d["duong"]) for d in tot):
+        chinh = [d["duong"] for d in do if re.search(n["mau_chinh"], d["duong"])]
+        return "mot_phan", (f"Data API có {', '.join(d['duong'] for d in tot)}; "
+                            + (f"{chinh[0]} chưa ra dữ liệu" if chinh else "chưa có đường chính cho loại này"))
     if tot:
         nam = max((d.get("so_nam") or 0 for d in tot), default=0)
         if n.get("can_nam") and any(d.get("so_nam") is not None for d in tot) and nam < n["can_nam"]:
@@ -243,8 +283,10 @@ def _trang_thai_duong(n: dict, do: list[dict]) -> tuple[str, str]:
     if any(d.get("status") == 403 for d in do):
         return "mot_phan", f"Data API có {do[0]['duong']} nhưng gói hiện tại chưa được dùng (403)"
     if do:
-        return "mot_phan", f"Data API có {do[0]['duong']} nhưng gọi thử chưa ra dữ liệu" + (
-            f" (HTTP {do[0].get('status')})" if do[0].get("status") else "")
+        st = do[0].get("status")
+        return "mot_phan", f"Data API có {do[0]['duong']} nhưng " + (
+            "đang trả 0 dòng (gọi theo mã mẫu và toàn thị trường)" if st == 200 else
+            f"gọi thử bị lỗi HTTP {st}" if st else "chưa gọi thử được (đường cần tham số riêng)")
     return "chua", ""
 
 
@@ -294,6 +336,8 @@ def _danh_gia(c: httpx.Client, paths: dict[str, dict], cat: dict) -> tuple[list[
     holdings = _ds(lay("holdings", "/holdings")) if co(r"^/v1/holdings$") else []
     prop = _ds(lay("proprietary", "/proprietary")) if co(r"^/v1/proprietary$") else []
     macro = _ds(lay("macro", "/macro/indicators")) if co(r"^/v1/macro/indicators$") else []
+    bo = {x.get("path"): x for x in _ds(lay("market", "/market")) if isinstance(x, dict)} if co(r"^/v1/market$") else {}
+    the = {"fund_id": funds[0].get("id") if funds else None}
     st_full = lay("bctc_full", "/companies/FPT/statements/latest", view="full") if co(r"/statements/latest$") else None
     ky_bctc: dict[str, list[str]] = {}
     if co(r"^/v1/statements$"):
@@ -317,6 +361,23 @@ def _danh_gia(c: httpx.Client, paths: dict[str, dict], cat: dict) -> tuple[list[
                   "pt_hop_le": _pt(sum(0 < f["portfolio"]["weight_pct_total"] <= 100.5 for f in tong), len(tong)),
                   "pt_co_so_cp": _pt(sum(h.get("shares") is not None for h in holdings), len(holdings))}
             tt, ly_do = "co", f"/v1/funds có {len(funds)} quỹ, /v1/holdings có {len(holdings)} dòng nắm giữ"
+        elif kieu == "quy_ky_truoc" and duong and funds:           # đường riêng "quỹ thay đổi so với kỳ trước"
+            co_truoc, dong, hd = 0, 0, {}
+            for f in funds:
+                st, j = _get(c, _dien(duong[0], {"fund_id": f.get("id")}).removeprefix("/v1"))
+                if st != 200 or not isinstance(j, dict):
+                    continue
+                if j.get("previous"):
+                    co_truoc += 1
+                for x in j.get("items") or j.get("changes") or []:
+                    if isinstance(x, dict) and x.get("action"):
+                        dong += 1
+                        hd[x["action"]] = hd.get(x["action"], 0) + 1
+            sl = {"so_quy": len(funds), "so_quy_co_ky_truoc": co_truoc, "pt_quy_co_ky_truoc": _pt(co_truoc, len(funds)),
+                  "so_dong_mua_ban": dong, "hanh_dong": hd}
+            tt = "co" if (sl["pt_quy_co_ky_truoc"] or 0) >= 50 and dong else "mot_phan" if co_truoc or dong else "chua"
+            ly_do = (f"{duong[0]}: {co_truoc}/{len(funds)} quỹ có kỳ trước để so, {dong} dòng mua bán"
+                     + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(hd.items())) + ")" if hd else ""))
         elif kieu == "quy_ky_truoc" and holdings:
             k = sum(h.get("previous") is not None or h.get("change") is not None for h in holdings)
             truoc = sum(bool((f.get("snapshot") or {}).get("previous_as_of")) for f in funds)
@@ -358,8 +419,11 @@ def _danh_gia(c: httpx.Client, paths: dict[str, dict], cat: dict) -> tuple[list[
                 ly_do = f"/v1/macro có {len(cua)}/{len(can)} {dv} bot cần" + (
                     f"; mỗi {dv} mới {_vn(sl['ky_lich_su'])} kỳ lịch sử, bot cần {n['can_ky']}" if sl["ky_lich_su"] < (n.get("can_ky") or 0) else "")
             elif duong:
-                do = [_do_duong(c, p, get[p]) for p in duong[:3]]
+                do = [_do_duong(c, p, get[p], the) for p in duong[:3]]
                 tt, ly_do = _trang_thai_duong(n, do)
+                tot = [d for d in do if d.get("status") == 200 and d.get("so_dong")]
+                if tot:
+                    sl.update(so_dong=max(d["so_dong"] for d in tot))
             else:
                 ly_do = f"/v1/macro chưa có {len(can)} {dv} này"
         elif kieu == "bctc_lich_su":
@@ -378,12 +442,13 @@ def _danh_gia(c: httpx.Client, paths: dict[str, dict], cat: dict) -> tuple[list[
                 ly_do = (f"income_statement có {len(co_nhom)}/6 nhóm dòng chi tiết" if co_nhom
                          else "income_statement mới có " + ", ".join(sorted(kqkd)))
         elif kieu == "duong":
-            do = [_do_duong(c, p, get[p]) for p in duong[:3]]
+            do = [_do_duong(c, p, get[p], the) for p in duong[:4]]
             tt, ly_do = _trang_thai_duong(n, do)
             tot = [d for d in do if d.get("status") == 200 and d.get("so_dong")]
             if tot:
                 sl = {"so_dong": max(d["so_dong"] for d in tot),
-                      "so_nam": max((d["so_nam"] for d in tot if d.get("so_nam") is not None), default=None)}
+                      "so_nam": max((d["so_nam"] for d in tot if d.get("so_nam") is not None), default=None),
+                      "cach_ngay": min((d["cach_ngay"] for d in tot if d.get("cach_ngay") is not None), default=None)}
         da_ghep |= set(duong)
         a = app.get(n.get("app") or "") or {}
         if tt == "chua" and (a.get("co") or n.get("app_tinh")):
@@ -392,10 +457,14 @@ def _danh_gia(c: httpx.Client, paths: dict[str, dict], cat: dict) -> tuple[list[
             ly_do = "Data API chưa có đường nào cho dữ liệu này"
         out.append({"ma": n["ma"], "kieu": kieu, "nhom": n.get("nhom", ""), "ten": n["ten"], "uu_tien": n.get("uu_tien", "trung_binh"),
                     "bot_dung": n.get("bot_dung", ""), "nguon": n.get("nguon", ""), "module": n.get("module", ""),
-                    "de_xuat": n.get("de_xuat", ""), "can_nam": n.get("can_nam"), "trang_thai": tt, "ly_do": ly_do, "duong": duong,
-                    "do": do, "so_lieu": sl, "app": a.get("chu") or n.get("app_tinh") or ""})
+                    "de_xuat": n.get("de_xuat", ""), "can_nam": n.get("can_nam"), "tuoi": n.get("tuoi"), "trang_thai": tt, "ly_do": ly_do,
+                    "duong": duong, "do": do, "so_lieu": sl, "app": a.get("chu") or n.get("app_tinh") or "",
+                    "bo_du_lieu": [{"id": b.get("id"), "cap_nhat": b.get("updated"), "tu": b.get("history_from"), "nguon": b.get("source")}
+                                   for p in duong if (b := bo.get(p))]})
     chua_ghep = sorted(p for p in get if p not in da_ghep and not any(re.search(m, p) for m in DUONG_BIET))
     tho["app"] = app
+    tho["duong_gia"] = next((p for p in get if re.search(r"/prices?/\{ticker\}$", p)), None)
+    tho["duong_chi_so"] = next((p for p in get if re.search(r"/indices/\{code\}/history$", p)), None)
     return out, chua_ghep, tho
 
 
@@ -516,33 +585,54 @@ def _dc_quy(cfg: dict, funds: list[dict], holdings: list[dict]) -> dict | None:
             "quy_bot_thieu_api": sorted(q["ma"] for k, q in quy_bot.items() if k not in set(ma_quy.values()))}
 
 
-def _dc_gia(cfg: dict, cat: dict) -> dict | None:
-    """Giá bot đệm so với nến của app (Data API chưa có giá): chỉ để tham khảo, không dùng chấm Data API."""
-    url = ((cat.get("app_kiem") or {}).get("nen") or {}).get("url")
-    thu = [f for f in sorted((BOT / cfg["thu_muc"]).glob("*.json")) if re.fullmatch(r"[A-Z]{3}", f.stem)][:5]
-    if not thu or not url:
+def _dc_gia(cfg: dict, cat: dict, c: httpx.Client, tho: dict) -> dict | None:
+    """Giá, chỉ số bot đệm so với Data API (/market/prices, /market/indices/…/history); API chưa có giá thì so với nến của app
+    (chỉ tham khảo, không dùng chấm Data API)."""
+    thu = [f for f in sorted((BOT / cfg["thu_muc"]).glob("*.json")) if re.fullmatch(r"_?[A-Z0-9]{3,8}", f.stem)]
+    ma = [f for f in thu if not f.stem.startswith("_")][:5] + [f for f in thu if f.stem.startswith("_")][:1]
+    app_url = ((cat.get("app_kiem") or {}).get("nen") or {}).get("url")
+    dung_api = bool(tho.get("duong_gia"))
+    if not ma or not (dung_api or app_url):
         return None
-    nhan = 1000 if cfg.get("nhan_nghin") else 1
+    tu = (datetime.now(VN).date() - timedelta(days=400)).isoformat()
     n = khop = 0
-    lech = []
-    with httpx.Client(timeout=25, headers={"User-Agent": UA}) as c:
-        for f in thu:
+    lech, da = [], []
+    with httpx.Client(timeout=25, headers={"User-Agent": UA}) as ca:
+        for f in ma:
+            chi_so = f.stem.startswith("_")
             try:
-                bot = {r["ngay"]: r["c"] * nhan for r in json.loads(f.read_text(encoding="utf-8")).get("rows") or [] if r.get("c")}
-                j = c.get(url.replace("{ma}", f.stem), params={"range": "1Y"}).json()
+                rows = json.loads(f.read_text(encoding="utf-8")).get("rows") or []
+                bot = {r["ngay"]: r["c"] * (1 if chi_so or not cfg.get("nhan_nghin") else 1000) for r in rows if r.get("c")}
+                if dung_api and chi_so and tho.get("duong_chi_so"):
+                    p = tho["duong_chi_so"].replace("{code}", f.stem[1:]).removeprefix("/v1")
+                elif dung_api and not chi_so:
+                    p = tho["duong_gia"].replace("{ticker}", f.stem).removeprefix("/v1")
+                else:
+                    p = None
+                if p:
+                    st, j = _get(c, p, since=tu, limit=500)
+                    api = {str(x.get("date"))[:10]: x.get("close") for x in _ds(j)} if st == 200 else {}
+                elif not chi_so and app_url and not dung_api:
+                    j = ca.get(app_url.replace("{ma}", f.stem), params={"range": "1Y"}).json()
+                    api = {d.isoformat(): x.get("c") for x in (j or {}).get("candles") or [] if (d := _ngay(x.get("t")))}
+                else:
+                    continue
             except Exception:  # noqa: BLE001
                 continue
-            for x in (j or {}).get("candles") or []:
-                d = _ngay(x.get("t"))
-                if not d or d.isoformat() not in bot or not x.get("c"):
+            da.append(f.stem.lstrip("_"))
+            for d, gia in api.items():
+                if d not in bot or not gia:
                     continue
-                b = bot[d.isoformat()]
+                b = bot[d]
                 n += 1
-                if abs(x["c"] - b) <= 0.005 * b:
+                if abs(gia - b) <= 0.005 * b:
                     khop += 1
                 elif len(lech) < 8:
-                    lech.append({"ten": f.stem, "ky": d.isoformat(), "api": x["c"], "bot": round(b)})
-    return {"doi_tuong": "app", "nguon_bot": f"{cfg.get('mo_ta', 'giá bot đệm')} ({', '.join(f.stem for f in thu)})",
+                    lech.append({"ten": f.stem.lstrip("_"), "ky": d, "api": gia, "bot": round(b, 2)})
+    if not n:
+        return None
+    mo = cfg.get("mo_ta_api") if dung_api else cfg.get("mo_ta")
+    return {"doi_tuong": "api" if dung_api else "app", "nguon_bot": f"{mo or 'giá bot đệm'} ({', '.join(da)})",
             "n": n, "khop": khop, "pt_khop": _pt(khop, n), "lech": lech}
 
 
@@ -558,7 +648,7 @@ def _canh_bao_bot(cat: dict) -> list[str]:
     return ["Bot có nguồn ngoài chưa nằm trong danh mục đối chiếu (nguon_ngoai.json): " + ", ".join(la[:10])] if la else []
 
 
-def doi_chieu(cat: dict, tho: dict) -> dict:
+def doi_chieu(cat: dict, tho: dict, c: httpx.Client) -> dict:
     cfg = cat.get("doi_chieu") or {}
     out = {"luc": _bay_gio().isoformat(timespec="seconds"), "muc": {}}
     for n0 in cat["nhu_cau"]:
@@ -573,7 +663,7 @@ def doi_chieu(cat: dict, tho: dict) -> dict:
             elif loai == "quy":
                 r = _dc_quy(cfg[loai], _ds(tho.get("funds")), _ds(tho.get("holdings")))
             elif loai == "gia":
-                r = _dc_gia(cfg[loai], cat)
+                r = _dc_gia(cfg[loai], cat, c, tho)
             else:
                 r = None
         except Exception as e:  # noqa: BLE001 - 1 phần lỗi không chặn phần khác
@@ -608,11 +698,12 @@ def chay(nguon: str, ep: bool = False) -> dict:
                 and _bay_gio() - (_tg(cu.get("luc")) or datetime.min.replace(tzinfo=timezone.utc)) < timedelta(hours=DO_LAI_GIO)):
             return {"bo_qua": "API và danh mục không đổi, lần đo trước còn mới", "bam": bam}
         nhu_cau, chua_ghep, tho = _danh_gia(c, paths, cat)
+        dc = doi_chieu(cat, tho, c)
     duong = sorted(f"{m.upper()} {p}" for p, v in paths.items() for m in v)
     kq = {"luc": _bay_gio().isoformat(timespec="seconds"), "nguon": nguon, "san_pham": sp, "bam_danh_muc": bam_dm,
           "data_updated_at": (me or {}).get("data_updated_at"), "ghi_chu_ban_quyen": cat.get("ghi_chu_ban_quyen", ""),
           "api": {"bam": bam, "phien_ban": (oa.get("info") or {}).get("version"), "so_duong": len(duong), "duong": duong},
-          "nhu_cau": nhu_cau, "duong_chua_doi_chieu": chua_ghep, "doi_chieu": doi_chieu(cat, tho)}
+          "nhu_cau": nhu_cau, "duong_chua_doi_chieu": chua_ghep, "doi_chieu": dc}
     f = _file(nguon)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(ma_hoa.goi(kq), separators=(",", ":")), encoding="utf-8")
@@ -630,7 +721,9 @@ def cham(n: dict, dc: dict | None) -> dict | None:
     if n.get("kieu") == "chi_tieu" and not sl.get("so_co"):
         tc = []
     if n.get("kieu") == "duong" and n.get("can_nam") and sl.get("so_nam") is not None:
-        tc.append(("so_nam", "Số năm lịch sử", 2 * n["can_nam"], n["can_nam"], True, "năm"))
+        tc.append(("so_nam", "Số năm lịch sử (tính tới hôm nay)", 2 * n["can_nam"], n["can_nam"], True, "năm"))
+    if n.get("kieu") == "duong" and n.get("tuoi") and sl.get("cach_ngay") is not None:
+        tc.append(("cach_ngay", "Số mới nhất cách hôm nay", n["tuoi"][0], n["tuoi"][1], False, "ngày"))
     if dc and dc.get("doi_tuong") != "app" and dc.get("pt_khop") is not None and dc.get("n", 0) >= 5:
         sl["pt_khop"] = dc["pt_khop"]
         tc.append(TC_KHOP)

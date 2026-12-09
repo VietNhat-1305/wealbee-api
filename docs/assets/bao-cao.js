@@ -237,7 +237,8 @@ function nguonBot(bc) {
   const chiTiet = n => {
     const c = n.chat_luong;
     if (n.kieu === 'co_san') return '<span class="xs mut2">chấm ở bảng 11 tiêu chí và mục tin tức phía trên</span>';
-    if (!c) return '<span class="xs mut2">chỉ thiếu độ phủ, xem bảng việc cho đội dev</span>';
+    if (!c) return n.trang_thai === 'co' ? `<span class="xs mut2">có dữ liệu${n.so_lieu?.so_dong ? ` (${so(n.so_lieu.so_dong)} dòng khi gọi thử)` : ''}, chưa có tiêu chí chấm riêng</span>`
+      : '<span class="xs mut2">chỉ thiếu độ phủ, xem bảng việc cho đội dev</span>';
     return `<details><summary class="sm" style="cursor:pointer">${c.diem == null ? '—' : `<b>${so(c.diem, 1)}</b>/100`}
       <span class="tag ${c.xep}">${XEP[c.xep]}</span></summary><table style="margin-top:6px">${c.tieu_chi.map(x => `<tr>
       <td class="xs">${esc(x.ten)}<div class="mut2">${esc(x.nguong)}</div></td><td class="n xs">${gtNb(x)}</td>
@@ -247,7 +248,8 @@ function nguonBot(bc) {
     <colgroup><col style="width:24%"><col style="width:38%"><col style="width:11%"><col style="width:27%"></colgroup>
     <tr><th>Dữ liệu bot cần</th><th>Trên Wealbee Data API</th><th class="n">Trạng thái</th><th>Chất lượng</th></tr>
     ${co.map(n => `<tr style="vertical-align:top"><td class="sm"><b>${esc(n.ten)}</b><div class="xs mut2">Bot dùng để: ${esc(n.bot_dung)}</div></td>
-      <td class="xs" style="overflow-wrap:anywhere">${esc(n.ly_do)}${n.duong.length ? `<div class="mut2">${n.duong.map(esc).join(' · ')}</div>` : ''}</td>
+      <td class="xs" style="overflow-wrap:anywhere">${esc(n.ly_do)}${n.duong.length ? `<div class="mut2">${n.duong.map(esc).join(' · ')}</div>` : ''}
+        ${(n.bo_du_lieu || []).map(b => `<div class="mut2">Wealbee ghi: ${[b.cap_nhat && 'cập nhật ' + b.cap_nhat, b.tu && 'lịch sử từ ' + b.tu, b.nguon && 'nguồn ' + b.nguon].filter(Boolean).map(esc).join(' · ')}</div>`).join('')}</td>
       <td class="n">${ttNb(n)}</td><td>${chiTiet(n)}</td></tr>`).join('')}</table></div>`;
   return the(`Dữ liệu bot giọng nói cần: Wealbee API đã có gì <span class="pill" style="vertical-align:3px">tự cập nhật</span>`,
     `<div class="sm mut" style="margin-bottom:10px">Bot giọng nói Wealbee đang lấy ${t.so} loại dữ liệu. Bảng này đối chiếu từng loại với Wealbee Data API.
