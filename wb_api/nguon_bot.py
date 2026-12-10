@@ -25,6 +25,8 @@ import json
 import os
 import re
 import statistics
+import subprocess
+import sys
 import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -674,6 +676,27 @@ def doi_chieu(cat: dict, tho: dict, c: httpx.Client) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- API có đường mới: bot dùng ngay + báo
+DEM_MCP = Path(os.environ.get("WEALBEE_MCP_CACHE") or Path.home() / ".cache" / "wealbee-mcp") / "danh_muc.json"
+
+
+def _bao_api_moi(them: list[str]) -> None:
+    """Xoá đệm danh mục của Wealbee MCP (wb_mcp đệm 1 giờ) để lượt hỏi kế tiếp của bot đọc danh mục mới: tool
+    wealbee_market_data / wealbee_api_get của bot tự có bộ dữ liệu mới. Trên Mac thì hiện thông báo góc màn hình."""
+    try:
+        DEM_MCP.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        chu = (f"Wealbee API thêm {len(them)} đường: " + ", ".join(d.split(" ", 1)[-1] for d in them[:4])
+               + ". Bot đã dùng được qua wealbee_market_data / wealbee_api_get.").replace('"', "'")
+        try:
+            subprocess.run(["osascript", "-e", f'display notification "{chu[:230]}" with title "Wealbee API có dữ liệu mới"'],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 # ---------------------------------------------------------------- chạy 1 lượt
 def chay(nguon: str, ep: bool = False) -> dict:
     """Gọi trong mỗi lượt quét. Đo đầy đủ khi API hoặc danh mục đổi, hoặc lần đo trước đã quá DO_LAI_GIO giờ."""
@@ -707,7 +730,10 @@ def chay(nguon: str, ep: bool = False) -> dict:
     f = _file(nguon)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(ma_hoa.goi(kq), separators=(",", ":")), encoding="utf-8")
-    return {"do": True, "bam": bam, "trang_thai": {n["ma"]: n["trang_thai"] for n in nhu_cau},
+    them = sorted(set(duong) - set(((cu or {}).get("api") or {}).get("duong") or duong))
+    if them:
+        _bao_api_moi(them)
+    return {"do": True, "bam": bam, "duong_moi": them, "trang_thai": {n["ma"]: n["trang_thai"] for n in nhu_cau},
             "doi_chieu": sorted(kq["doi_chieu"]["muc"]), "duong_chua_doi_chieu": chua_ghep}
 
 
@@ -779,8 +805,6 @@ def chup(nb: dict | None) -> dict | None:
 
 
 if __name__ == "__main__":                                       # python -m wb_api.nguon_bot [nguon] : đo ngay, in tóm tắt
-    import sys
-
     from .chay import nap_env
     nap_env()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -604,6 +604,285 @@ async def wealbee_list_events(
                                        "limit": _gioi_han(limit), "cursor": cursor}))
 
 
+# ---------------------------------------------------------------- thị trường, quỹ, tự doanh, vĩ mô (tự theo danh mục của API)
+# Danh mục bộ dữ liệu thị trường đọc từ GET /v1/market và danh sách đường GET từ /v1/openapi.json lúc máy chủ MCP khởi động
+# (đệm đĩa 1 giờ). Wealbee thêm bộ dữ liệu hay đường mới thì tool tự có, không phải sửa mã.
+
+DEM = Path(os.environ.get("WEALBEE_MCP_CACHE") or Path.home() / ".cache" / "wealbee-mcp")
+DUONG_CAM = re.compile(r"^/v1/(webhook_endpoints|me)(/|$)")
+SO_DONG_TOI_DA = 3000                       # tối đa số dòng gộp qua nhiều trang cho một câu hỏi
+TRUONG_SO = ("close", "value", "net_value", "price", "sell", "buy_transfer", "rate", "weight_pct", "ownership_pct", "shares")
+
+
+def _danh_muc_khoi_dong() -> dict:
+    """{"market": [...], "duong": {đường GET: [tham số query]}} từ đệm đĩa (< 1 giờ) hoặc API; lỗi thì bản cũ / rỗng."""
+    f = DEM / "danh_muc.json"
+    try:
+        cu = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cu = None
+    if cu and time.time() - cu.get("luc", 0) < 3600:
+        return cu
+    if "--http" in sys.argv:                 # chạy từ xa: không dùng khoá của máy chủ, chỉ dùng bản đệm nếu có
+        return cu or {"luc": 0, "market": [], "duong": {}}
+    try:
+        _nap_env()
+        h = {"Authorization": f"Bearer {_khoa(None)}", "User-Agent": UA}
+        with httpx.Client(base_url=API, timeout=httpx.Timeout(6.0, connect=4.0), headers=h) as c:
+            oa = c.get("/openapi.json").json()
+            mk = c.get("/market").json().get("data") or []
+        duong = {p: sorted(x.get("name") for x in (v["get"].get("parameters") or []) if x.get("in") == "query")
+                 for p, v in (oa.get("paths") or {}).items() if "get" in v and not DUONG_CAM.match(p)}
+        moi = {"luc": time.time(), "market": [x for x in mk if isinstance(x, dict)], "duong": duong}
+        DEM.mkdir(parents=True, exist_ok=True)
+        f.write_text(_json(moi), encoding="utf-8")
+        return moi
+    except Exception:  # noqa: BLE001 - khởi động không được chặn vì mạng
+        return cu or {"luc": 0, "market": [], "duong": {}}
+
+
+DANH_MUC = _danh_muc_khoi_dong()
+
+
+def _mo_ta_bo() -> str:
+    ds = DANH_MUC.get("market") or []
+    if not ds:
+        return "(chưa đọc được danh mục; gọi wealbee_market_data với dataset='list' để xem)"
+    return "; ".join(f"{x.get('id')} ({x.get('path', '').removeprefix('/v1/market/')}"
+                     + (f", lịch sử từ {x['history_from']}" if x.get("history_from") else "")
+                     + (f", cập nhật {x['updated']}" if x.get("updated") else "") + ")" for x in ds)
+
+
+def _ngay_so(r: dict) -> str | None:
+    for k in ("date", "period", "ex_date", "as_of", "published_at", "quoted_at"):
+        if r.get(k):
+            return str(r[k])[:10]
+    return None
+
+
+KHOA_CHUOI = ("code", "currency", "product", "ticker")
+
+
+def _la_chuoi(rows: list[dict]) -> bool:
+    """Chuỗi theo thời gian: trong mỗi nhóm (cùng code / currency / ticker) ngày gần như không trùng."""
+    k = next((k for k in KHOA_CHUOI if any(k in r for r in rows)), None)
+    nhom: dict[Any, list] = {}
+    for r in rows:
+        nhom.setdefault(r.get(k) if k else None, []).append(_ngay_so(r))
+    return bool(rows) and all(None not in ds and len(set(ds)) >= 0.8 * len(ds) for ds in nhom.values())
+
+
+def _tom_mot(rows: list[dict]) -> dict:
+    out: dict[str, Any] = {}
+    for k in TRUONG_SO:
+        xs = sorted(((r[k], _ngay_so(r) or "") for r in rows if isinstance(r.get(k), (int, float))), key=lambda t: t[1])
+        if len(xs) >= 2:
+            vs = [v for v, _ in xs]
+            out[k] = {"dau": vs[0], "cuoi": vs[-1], "thap_nhat": min(vs), "cao_nhat": max(vs),
+                      "doi_pct": round((vs[-1] / vs[0] - 1) * 100, 2) if vs[0] else None}
+    return out
+
+
+def _tom_chuoi(rows: list[dict]) -> dict:
+    """Số dòng, khoảng ngày. Chuỗi theo thời gian: với trường số chính, đầu, cuối, thấp nhất, cao nhất, % đổi (tách theo từng
+    code / currency nếu có nhiều chuỗi, tối đa 15)."""
+    ngay = sorted(d for r in rows if (d := _ngay_so(r)))
+    out: dict[str, Any] = {"so_dong": len(rows), "tu": ngay[0] if ngay else None, "den": ngay[-1] if ngay else None}
+    if not _la_chuoi(rows):
+        return out
+    k = next((k for k in KHOA_CHUOI if any(k in r for r in rows)), None)
+    nhom: dict[Any, list] = {}
+    for r in rows:
+        nhom.setdefault(r.get(k) if k else None, []).append(r)
+    if len(nhom) == 1:
+        out.update(_tom_mot(rows))
+    else:
+        out["theo_" + str(k)] = {str(g): t for g, ds in list(nhom.items())[:15] if (t := _tom_mot(ds))}
+    return out
+
+
+async def _lay_nhieu_trang(ctx: Context | None, duong: str, q: dict, toi_da: int) -> tuple[list[dict], bool]:
+    rows: list[dict] = []
+    con = None
+    async with httpx.AsyncClient(base_url=API, timeout=httpx.Timeout(30.0, connect=10.0)) as http:
+        while True:
+            j = await _api(ctx, duong, {**q, "cursor": con}, http)
+            ds = j.get("data") if isinstance(j, dict) else j
+            rows += [x for x in (ds or []) if isinstance(x, dict)]
+            con = j.get("next_cursor") if isinstance(j, dict) else None
+            if not con or len(rows) >= toi_da:
+                return rows[:toi_da], bool(con)
+
+
+@mcp.tool(title="Dữ liệu thị trường", annotations=CHI_DOC, structured_output=False, description=(
+    "Dữ liệu thị trường Việt Nam và thế giới của Wealbee (GET /v1/market/*): giá cổ phiếu ngày, chỉ số, khối ngoại, giao dịch nội bộ, "
+    "cổ tức, công bố thông tin, tỷ giá, vàng, lãi suất, hàng hoá, cổ đông lớn, thị trường thế giới… Bộ dữ liệu đang có: " + _mo_ta_bo()
+    + ". Chuỗi dài được tóm lại (đầu, cuối, thấp nhất, cao nhất, % đổi) kèm các dòng gần nhất. dataset='list' để xem danh mục mới nhất."))
+async def wealbee_market_data(
+    ctx: Context,
+    dataset: Annotated[str, Field(description="id bộ dữ liệu trong danh mục (VD prices, foreign_flows, dividends), hoặc đường sau /v1/market/ (VD foreign-flows/summary); 'list' = danh mục")],
+    ticker: Annotated[str | None, Field(description="Mã cổ phiếu, VD FPT")] = None,
+    code: Annotated[str | None, Field(description="Mã chỉ số, mã hàng hoá, mã lãi suất, mã thế giới (VD VNINDEX, VN30)")] = None,
+    days: Annotated[int | None, Field(description="Lấy N ngày gần nhất (mặc định 30 với chuỗi theo ngày; tối đa 3650)")] = None,
+    since: Annotated[str | None, Field(description="Từ ngày YYYY-MM-DD (thay cho days)")] = None,
+    until: Annotated[str | None, Field(description="Đến ngày YYYY-MM-DD")] = None,
+    filters: Annotated[dict[str, str] | None, Field(description="Bộ lọc khác của đường đó, VD {'category':'agm'}, {'side':'buy'}, {'currency':'USD'}, {'exchange':'HOSE'}")] = None,
+    rows: Annotated[int, Field(description="Số dòng gần nhất trả kèm, 1–100")] = 20,
+) -> str:
+    if dataset.strip().lower() in ("list", "danh_muc", ""):
+        return _json({"datasets": [{k: x.get(k) for k in ("id", "path", "updated", "history_from")} for x in DANH_MUC.get("market") or []]
+                      or (await _api(ctx, "/market")).get("data")})
+    bo = next((x for x in DANH_MUC.get("market") or [] if x.get("id") == dataset.strip()), None)
+    mau = bo["path"] if bo else "/v1/market/" + dataset.strip().strip("/")
+    duong = mau.replace("{ticker}", (ticker or "").strip().upper()).replace("{code}", (code or "").strip().upper())
+    if "{code}" in mau and not code:                             # cần mã: trả danh sách mã có (đường cha), VD /v1/market/global
+        cha = mau.split("/{code}")[0]
+        return _json({"can_code": True, "dataset": dataset, "chon_code": await _api(ctx, cha.removeprefix("/v1"))})
+    if "{" in duong:
+        raise ToolError(f"Bộ dữ liệu {dataset} cần ticker.")
+    if not re.fullmatch(r"/v1/market(/[A-Za-z0-9_.\-]+)+", duong):
+        raise ToolError(f"Không có bộ dữ liệu '{dataset}'. Gọi dataset='list' để xem danh mục.")
+    cho = DANH_MUC.get("duong", {}).get(mau)                     # tham số query đường này nhận (None = chưa biết)
+    q: dict[str, Any] = {}
+    if ticker and "{ticker}" not in mau and (cho is None or "ticker" in cho):
+        q["ticker"] = ticker.strip().upper()
+    if code and "{code}" not in mau and (cho is None or "code" in cho):
+        q["code"] = code.strip().upper()
+    nhan_ngay = cho is None or "since" in cho
+    if nhan_ngay and (since or days or bo and bo.get("id") in ("prices", "indices", "foreign_flows", "global", "gold", "fx_rates")):
+        q["since"] = since or (datetime.now(VN).date() - timedelta(days=max(1, min(int(days or 30), 3650)))).isoformat()
+    if until and (cho is None or "until" in cho):
+        q["until"] = until
+    for k, v in (filters or {}).items():
+        if cho is None or k in cho:
+            q[k] = v
+    if cho is None or "limit" in cho:
+        q["limit"] = 500
+    ds, con = await _lay_nhieu_trang(ctx, duong.removeprefix("/v1"), q, SO_DONG_TOI_DA)
+    n = max(1, min(int(rows), 100))
+    if _la_chuoi(ds):                                            # chuỗi thời gian: các dòng gần nhất
+        gan = sorted(ds, key=lambda r: _ngay_so(r) or "")[-n:]
+    else:                                                        # danh sách (cổ đông, nắm giữ…): dòng có số lớn nhất trước
+        so = next((k for k in ("ownership_pct", "weight_pct", "value", "shares") if any(isinstance(r.get(k), (int, float)) for r in ds)), None)
+        gan = sorted(ds, key=lambda r: -(r.get(so) or 0))[:n] if so else ds[:n]
+    return _json({"dataset": dataset, "duong": duong, "tham_so": {k: v for k, v in q.items() if k != "limit"},
+                  "tom_tat": _tom_chuoi(ds) if len(ds) > n else {"so_dong": len(ds)}, "dong_gan_nhat": gan,
+                  "con_nua": con, "ghi_chu": "Đơn vị theo từng trường của API (giá: đồng; giá trị giao dịch: đồng)."})
+
+
+def _gt_ty(v):
+    return None if not isinstance(v, (int, float)) else round(v / TY, 1)
+
+
+def _gon_ky(x):
+    """previous / change của 1 dòng nắm giữ: chỉ giữ số cổ phiếu, giá trị (tỷ đồng), tỷ trọng."""
+    if not isinstance(x, dict):
+        return x
+    out = {"so_cp": x.get("quantity", x.get("shares")), "gia_tri_ty": _gt_ty(x.get("value")),
+           "ty_trong_pct": x.get("weight_pct", x.get("weight_pp")), "ngay": x.get("as_of")}
+    return {k: v for k, v in out.items() if v is not None} or None
+
+
+@mcp.tool(title="Quỹ và công ty chứng khoán nắm mã", annotations=CHI_DOC, structured_output=False)
+async def wealbee_fund_holdings(ticker: Ma, ctx: Context) -> str:
+    """Các quỹ (quỹ ngoại, ETF, quỹ mở) và công ty chứng khoán (tự doanh) đang nắm một mã: tỷ trọng trong danh mục, số cổ phiếu,
+    giá trị (tỷ đồng), ngày số liệu, thay đổi so với kỳ trước nếu có."""
+    j = await _api(ctx, "/holdings", {"ticker": ticker.strip().upper()})
+    out = []
+    for h in j.get("data") or []:
+        ng = h.get("holder") or {}
+        out.append({"ten": ng.get("name"), "loai": ng.get("fund_type") or ng.get("type"), "ty_trong_pct": h.get("weight_pct"),
+                    "so_cp": h.get("shares"), "gia_tri_ty": _gt_ty(h.get("value")), "ngay": h.get("as_of"),
+                    "cach_tinh": h.get("valuation"), "ky_truoc": _gon_ky(h.get("previous")), "thay_doi": _gon_ky(h.get("change"))})
+    out.sort(key=lambda x: -(x["gia_tri_ty"] or 0))
+    return _json({"ma": ticker.strip().upper(), "so_to_chuc": len(out), "nam_giu": out})
+
+
+@mcp.tool(title="Quỹ mua bán so với kỳ trước", annotations=CHI_DOC, structured_output=False)
+async def wealbee_fund_changes(
+    ctx: Context,
+    fund: Annotated[str | None, Field(description="Mã hoặc id quỹ (VD VEF, E1VFVN30, vaneck-vnm); bỏ trống = tổng hợp mọi quỹ")] = None,
+    ticker: Annotated[str | None, Field(description="Chỉ giữ thay đổi của mã này (khi tổng hợp mọi quỹ)")] = None,
+) -> str:
+    """Quỹ mua mới, mua thêm, bán bớt, bán hết mã nào so với kỳ danh mục trước. Bỏ trống fund thì gộp mọi quỹ có kỳ trước
+    (có thể lọc theo ticker): đếm số quỹ mua vào, bán ra từng mã."""
+    funds = (await _api(ctx, "/funds")).get("data") or []
+    if fund:
+        f = fund.strip().lower()
+        hop = [x for x in funds if f in (str(x.get("id")).lower(), str(x.get("code")).lower())]
+        if not hop:
+            raise ToolError(f"Không thấy quỹ '{fund}'. Có: " + ", ".join(str(x.get("code")) for x in funds))
+        return _json(await _api(ctx, f"/funds/{hop[0]['id']}/changes"))
+    ma = ticker.strip().upper() if ticker else None
+    sem = asyncio.Semaphore(6)
+
+    async def mot(x):
+        async with sem:
+            try:
+                return x, await _api(ctx, f"/funds/{x['id']}/changes")
+            except ToolError:
+                return x, None
+    gop: dict[str, dict] = {}
+    co_ky = 0
+    for x, j in await asyncio.gather(*(mot(x) for x in funds)):
+        if not j or not j.get("previous"):
+            continue
+        co_ky += 1
+        for it in j.get("items") or []:
+            t, hd = it.get("ticker"), it.get("action")
+            if not t or not hd or (ma and t != ma) or hd in ("held", "unchanged"):
+                continue
+            g = gop.setdefault(t, {"ma": t, "mua": [], "ban": []})
+            (g["mua"] if hd in ("entered_list", "increased", "new", "bought") else g["ban"]).append({"quy": x.get("code"), "hanh_dong": hd})
+    ds = sorted(gop.values(), key=lambda g: -(len(g["mua"]) + len(g["ban"])))
+    return _json({"so_quy": len(funds), "so_quy_co_ky_truoc": co_ky, "theo_ma": ds[:40],
+                  "ghi_chu": "entered_list = mới vào danh mục, increased = tăng tỷ trọng/số cổ phiếu, decreased = giảm, left_list = ra khỏi danh mục."})
+
+
+@mcp.tool(title="Danh mục tự doanh công ty chứng khoán", annotations=CHI_DOC, structured_output=False)
+async def wealbee_proprietary(
+    ctx: Context,
+    firm: Annotated[str | None, Field(description="Mã công ty chứng khoán (VD SSI, TCX); bỏ trống = danh sách tổng hợp")] = None,
+) -> str:
+    """Danh mục tự doanh của công ty chứng khoán theo BCTC quý: tổng FVTPL, AFS, HTM kỳ này và kỳ trước (tỷ đồng), mã được công bố."""
+    if firm:
+        return _json(await _api(ctx, f"/proprietary/{firm.strip().upper()}"))
+    out = [{"ctck": p.get("ticker"), "ten": p.get("name"), "ky": (p.get("periods") or {}).get("current"),
+            "tong_ty": _gt_ty((p.get("total") or {}).get("current")), "ky_truoc_ty": _gt_ty((p.get("total") or {}).get("previous")),
+            "doi_ty": _gt_ty((p.get("total") or {}).get("change"))} for p in (await _api(ctx, "/proprietary")).get("data") or []]
+    return _json({"so_ctck": len(out), "ds": out})
+
+
+@mcp.tool(title="Chỉ tiêu vĩ mô Việt Nam", annotations=CHI_DOC, structured_output=False)
+async def wealbee_macro(
+    ctx: Context,
+    indicator: Annotated[str | None, Field(description="id chỉ tiêu (VD cpi_yoy, gdp_yoy, pmi); bỏ trống = mọi chỉ tiêu, kỳ mới nhất và kỳ trước")] = None,
+    since: Annotated[str | None, Field(description="Từ ngày YYYY-MM-DD (khi xem một chỉ tiêu)")] = None,
+) -> str:
+    """Chỉ tiêu vĩ mô Việt Nam (GDP, CPI, lạm phát, IIP, PMI, bán lẻ, FDI, xuất nhập khẩu, ngân sách…): giá trị kỳ mới nhất,
+    kỳ trước, đơn vị, nguồn. Lãi suất, tỷ giá, cung tiền, tín dụng nằm ở wealbee_market_data (rates, fx_rates)."""
+    if indicator:
+        return _json(await _api(ctx, "/macro/observations", {"indicator": indicator.strip(), "since": since}))
+    return _json([{k: x.get(k) for k in ("id", "name", "unit", "frequency", "latest", "previous")}
+                  for x in (await _api(ctx, "/macro/indicators")).get("data") or []])
+
+
+@mcp.tool(title="Gọi đường khác của Wealbee API", annotations=CHI_DOC, structured_output=False, description=(
+    "Gọi một đường GET bất kỳ của Wealbee Data API mà chưa có tool riêng (đường mới Wealbee vừa thêm). Chỉ đọc. Đường đang có: "
+    + (", ".join(sorted(DANH_MUC.get("duong") or {})) or "(gọi thử với path='/v1/market')") + "."))
+async def wealbee_api_get(
+    ctx: Context,
+    path: Annotated[str, Field(description="Đường đầy đủ đã điền tham số, VD /v1/market/global/BRENT/history")],
+    params: Annotated[dict[str, str] | None, Field(description="Tham số query, VD {'since':'2026-01-01','limit':'100'}")] = None,
+) -> str:
+    p = "/" + path.strip().lstrip("/")
+    p = p if p.startswith("/v1/") else "/v1" + p
+    if DUONG_CAM.match(p) or not re.fullmatch(r"/v1(/[A-Za-z0-9_.\-]+)+", p):
+        raise ToolError("Đường không hợp lệ hoặc không được phép (chỉ đọc dữ liệu, không gọi webhook hay thông tin khoá).")
+    s = _json(await _api(ctx, p.removeprefix("/v1"), params or {}))
+    return s if len(s) <= 20000 else s[:20000] + '…"(đã cắt bớt, dùng limit nhỏ hơn hoặc lọc thêm)"'
+
+
 async def _lay_tu_dien() -> list[dict]:
     if _TU_DIEN["ds"] and time.monotonic() - _TU_DIEN["luc"] < 24 * 3600:
         return _TU_DIEN["ds"]
