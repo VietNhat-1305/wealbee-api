@@ -1,7 +1,7 @@
 {
- "ngay_cong_ty": "2026-12-20",
+ "ngay_cong_ty": "2026-12-21",
  "bam": {
-  "cong_ty": "d9f6eb0b7749c68f9c8f372e293a5124babbb4829c9a65a04e43b6a03e7f8bf0",
+  "cong_ty": "d2475a08c5ec39a6fccd267ea972ca713833383442019aa587cbec2d8c92ec3d",
   "ma/AAA": "136d94a4630586649a520e8a70f1fa6b278bc3cf13e3d1c4d8c88abc40539f15",
   "ma/AAM": "c8a9bb21bb0287c774eec1254d80264e18d91bc0af3ec3a4d5643326e6a3754b",
   "ma/AAN": "9e41cbce53baaeae0bf52cfbe0f7dc954580b1b5f854ef50afad1bcf9a04b53a",
@@ -1230,7 +1230,7 @@
   "ma/YBC": "c72f2223aafed0d1a01582b89837e79a6d7509ed5eac3fb6cd3f83069f25455f"
  },
  "cursor": null,
- "updated_since": "2026-12-20T23:26:20+00:00",
+ "updated_since": "2026-12-21T05:21:30+00:00",
  "dang_tu": null,
- "lan_cuoi": "2026-12-20T23:26:20+00:00"
+ "lan_cuoi": "2026-12-21T05:21:30+00:00"
 }
